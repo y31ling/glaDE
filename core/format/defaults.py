@@ -57,6 +57,15 @@ DEFAULTS: dict[str, object] = {
     # observed, the loss gains (n_obs - n_pred) * this. 0.0 = disabled (a
     # short-imaged candidate is hard-rejected, the historical behaviour).
     "missing_img_penalty": 0.0,
+    # central-image rule: drop the predicted image nearest the macro-lens
+    # centre only when its |mu| < ignore_center_mag; a brighter central image
+    # counts as a real extra image (candidate rejected on the count check).
+    # False = the historical unconditional lowest-|mu| drop at n_obs + 1.
+    "center_image_ignore": True,
+    "ignore_center_mag": 0.1,
+    # drop every predicted image with |mu| below this before any count logic
+    # (0.0 = off); the micro-image audit's cluster roots are never filtered.
+    "ignore_global_mag": 0.0,
     # compare (and plot) magnifications by ABSOLUTE value: obs 30 vs model -29
     # differ by 1, not 59 (near-critical parity flips are not punished).
     # False restores the signed, parity-sensitive comparison.

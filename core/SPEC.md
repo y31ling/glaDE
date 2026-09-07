@@ -13,6 +13,9 @@ use, with two small additions:
 The format is **not** executed as Python. It is read by a restricted parser
 (`core.format.parser`) that understands only literals, `{lo,hi}` bounds, lists,
 component tuples, and name references — never arbitrary expressions or calls.
+The one deliberate exception (V0.8) is the `######`-fenced **cost-function
+block**, whose body IS Python and is executed per candidate in a small
+sandbox — see "Cost function" below.
 
 ---
 
@@ -64,10 +67,25 @@ Multiple assignments to the **same name within one file** is an error.
   `CMAES_RESTARTS`, `CMAES_TOLFUN`, `CMAES_TOLX`, `CMAES_WORKERS`,
   `JSO_MAXEVALS`, `JSO_SEED`, `JSO_NP_INIT`, `JSO_NP_MIN`, `JSO_H`,
   `JSO_ARC_RATE`, `JSO_PBEST_MAX`, `JSO_WORKERS`,
-  `LOSS_COEF_A`, `LOSS_COEF_B`, `LOSS_PENALTY_PL`, `CONSTRAINT_SIGMA`,
+  `Loss`, `Loss_1`, `Loss_2`, `Loss_3` (V0.8 fenced cost-function blocks,
+  see "Cost function"), the legacy `LOSS_COEF_A`, `LOSS_COEF_B`,
+  `LOSS_PENALTY_PL`, `CONSTRAINT_SIGMA`,
   `Draw_Graph`, `draw_interval`, `COMPARE_GRAPH`, `SHOW_2SIGMA`,
-  `OUTPUT_PREFIX`, `MCMC_*`, `gpu_precision`, `abs_mag`,
-  `fine_tuning`, `fine_tuning_top_k`, `fine_tuning_diversity`
+  `OUTPUT_PREFIX`, `MCMC_*`, `gpu_precision`, `abs_mag`, `mag_trend_coef`,
+  `fine_tuning`, `fine_tuning_top_k`, `fine_tuning_diversity`,
+  `center_image_ignore`, `ignore_center_mag`, `ignore_global_mag`
+  (V0.7.3 selection rule: the image nearest the macro-lens centre is dropped
+  only when |mu| < `ignore_center_mag`; `ignore_global_mag` > 0 pre-drops any
+  image below it, except inside a compact perturber's trigger zone on
+  auto_check paths; `center_image_ignore = False` = the pre-V0.7.3
+  unconditional lowest-|mu| drop at n_obs + 1). `auto_check` accepts
+  True/False/0/1/2 — 2 (V0.7.3) = audited with STRICT in-loop gates: a
+  candidate is micro-solved only when its plain loss strictly beats the
+  previous generation's best AND its actual fixed-convention chi2
+  (1 x chi2_pos + 1 x chi2_mag) is <= 300, replacing the default optimistic
+  bound (triggered magnification terms erased), which stops gating when every
+  image sits in a trigger zone. MCMC and the report layer stay unconditional
+  in both modes.
 * `OPTIMIZER` (default `'DE'`) selects the point-source optimizer:
   `'DE'` (scipy Differential Evolution, the historical default),
   `'BIPOP-CMA-ES'` (self-contained Hansen-2009 BI-population restart CMA-ES;
@@ -83,21 +101,50 @@ Multiple assignments to the **same name within one file** is an error.
   macro → substructure → joint-polish pipeline instead of one global search:
 
   ```
-  fine_tuning = (activate,            # True / False
-                 algo1, A1, B1,       # round 1: main lens + source only
-                 algo2, A2, B2,       # round 2: substructure, macro frozen
-                 algo3, perturb,      # round 3: joint polish; perturb = 0.01 -> ±1%
-                 A3, B3)
+  fine_tuning = (mode,                # 0 = off, 1 = joint round 2, 2 = solo round 2 (True/False = 1/0)
+                 algo1,               # round 1: main lens + source only
+                 algo2,               # round 2: substructure, macro frozen
+                 algo3, perturb)      # round 3: joint polish; perturb = 0.01 -> ±1%
   fine_tuning_top_k     = 3           # diverse round-1 basins kept as chains
   fine_tuning_diversity = 0.1         # min normalized L∞ distance between basins
   ```
+
+  (V0.8 5-tuple.) Each round's cost function is the file's `Loss_1` /
+  `Loss_2` / `Loss_3` block (see "Cost function"); a round without one uses
+  the file's `Loss` block — which itself follows the normal precedence down
+  to the legacy formula with the file's own `LOSS_COEF_A/B`. The legacy
+  **11-tuple** `(mode, algo1, A1, B1, algo2, A2, B2, algo3, perturb, A3, B3)`
+  and **14-tuple** (a per-round `mag_trend_coef` `MTn` after each round's
+  `B`: `(mode, algo1, A1, B1, MT1, algo2, A2, B2, MT2, algo3, perturb, A3,
+  B3, MT3)`) are still accepted: their `AN`/`BN` set `LOSS_COEF_A/B` for that
+  round, which only matters when the round runs the legacy formula (or a
+  `Loss` block that reads those variables); `MTn` overrides the standalone
+  `mag_trend_coef` key inside the pipeline. The |μ| trend is a MACRO-ONLY
+  prior: the natural setting is `MT1 ≥ 0`, `MT2 = MT3 = 0` (a nonzero
+  `MT2`/`MT3` still runs but emits a `fine_tuning_advisory` warning); with
+  the 5- and 11-tuple forms the standalone `mag_trend_coef` key applies to
+  round 1 only.
 
   **Round 1** removes every substructure component and globally fits the
   user-optimizable macro (main-lens + source) parameters; the `top_k`
   mutually-diverse best candidates (two candidates are diverse when at least
   one dimension differs by ≥ `fine_tuning_diversity` of its bound width) seed
   independent chains. **Round 2** freezes each chain's macro — source included —
-  at its seed and fits only the substructure `{lo,hi}` parameters. **Round 3**
+  at its seed and fits only the substructure `{lo,hi}` parameters: under
+  `mode = 1` all substructure components together in ONE joint search; under
+  `mode = 2` each substructure ALONE (macro + that one component, every other
+  substructure removed, indexes preserved), one solo run after another in
+  component order — a substructure with no `{lo,hi}` gets no solo run and
+  rejoins fixed — after which the solo bests are re-assembled into one
+  combined model and scored (micro-audited when `auto_check` is on); that
+  combined score, in the round-2 `A2/B2` convention, is the chain's round-2
+  loss (solo losses are NOT additive — each solo run still fits ALL images
+  with the other perturbers absent). Per-stage solo results land in
+  `ft_round2_<name>_chain<n>/`, the combined model in `ft_round2_chain<n>/`
+  as before (`<name>` is the component name sanitized to
+  filesystem/URL-safe characters, capped at 24 chars, and — since a `.dat`
+  does not forbid duplicate component names — disambiguated with the
+  component index on collision). **Round 3**
   prunes chains an order of magnitude worse than the best (`loss > 10× best`),
   then re-opens EVERY deflector/source parameter — user-fixed or optimizable
   alike — in a `value*(1 ± perturb)` box around the chain incumbent and
@@ -105,8 +152,8 @@ Multiple assignments to the **same name within one file** is an error.
   within 2× is reported — the data may not distinguish the solutions).
 
   Per-round `algoN` (`DE` / `BIPOP-CMA-ES` / `jSO`; amoeba is the glafic-binary
-  rail and is NOT supported) and `AN`/`BN` override `OPTIMIZER` /
-  `LOSS_COEF_A` / `LOSS_COEF_B` for that round only; each algorithm still reads
+  rail and is NOT supported) overrides `OPTIMIZER` for that round only (the
+  legacy `AN`/`BN` likewise override `LOSS_COEF_A` / `LOSS_COEF_B`); each algorithm still reads
   its own `DE_*`/`CMAES_*`/`JSO_*` budget keys. Components split lens vs
   substructure by the STRICT rule: an explicit `Nl`/`Ns` index suffix wins,
   else the model's schema category (never the report-marker "optimizable ⇒
@@ -125,16 +172,28 @@ Multiple assignments to the **same name within one file** is an error.
   chain's final loss compares in the same `A3/B3` convention). Activation
   FALLS BACK to a normal single run (with a warning) when: the config has no
   main lens or no substructure, round 1 or round 2 would have nothing to
-  optimize, the run is extended-source (FITS), or a shared variable spans both
-  a lens and a substructure component. Round 1 removes the substructure, so a
+  optimize, the run is extended-source (FITS), a shared variable spans both
+  a lens and a substructure component, or (`mode = 2` only) a shared variable
+  spans more than one substructure component (the solo runs would each fit
+  their own copy). Round 1 removes the substructure, so a
   macro-only model may form fewer images than observed — consider
   `missing_img_penalty > 0` (or a round-1 `B1 = 0`) if the hard reject empties
-  the round-1 landscape. Per-stage results land in `ft_round1/`,
+  the round-1 landscape. `mag_trend_coef` (default 0 = off, must be ≥ 0)
+  adds a one-sided |μ| headroom prior meant for exactly that macro-only round:
+  each matched image contributes `coef * max(0, |μ_pred| - |μ_obs|)` — zero
+  when the macro under-predicts (positive image: `pred ≤ obs` free, `pred >
+  obs` penalized linearly; negative image mirrored), so the search leaves room
+  for the substructure to add magnification in round 2. Under `fine_tuning`
+  the key applies to round 1 ONLY (rounds 2/3 and the winner's headline
+  re-score strip it — the full model must fit magnifications head-on); in a
+  plain non-fine_tuning run it applies as set. Combine with `B1 = 0` to fit
+  round-1 positions plus the trend prior alone. Per-stage results land in `ft_round1/`,
   `ft_round2_chain<n>/`, `ft_round3_chain<n>/` under the run directory (each
   with `best_params.txt` + a pinned re-runnable single-stage
   `glade_output_*.dat` carrying an explicit `Nl`/`Ns` suffix per component);
-  the winner's headline loss is re-expressed in the `.dat`'s own
-  `LOSS_COEF_A/B` convention (per-stage files keep each round's own), and the
+  the winner's headline loss is re-expressed in the `.dat`'s own cost
+  function (its `Loss` block, or the legacy formula with its own
+  `LOSS_COEF_A/B`; per-stage files keep each round's own), and the
   winner then flows through the normal result/triptych/verify/MCMC machinery
   (MCMC is re-seeded over the ORIGINAL user bounds). The three key names (and
   their UPPER-case aliases) are reserved since V0.7.1 — an older `.dat` using
@@ -168,6 +227,140 @@ Multiple assignments to the **same name within one file** is an error.
   (fp64 there runs at 1/64 rate). Other values are a validation error; the
   key has no effect on the CPU/glafic backends, the per-candidate GPU
   fallback, or the extended-source (FITS) batched path (fp64 for now).
+* `MCMC_MOVES` (default `'stretch'`, V0.8) picks the ensemble proposal:
+  `'stretch'` (`''` / `'default'` / `'none'` are synonyms) is emcee's
+  StretchMove, exactly as before; `'de'` is a mixture
+  `0.9 x DEMove(gamma0=0.10) + 0.1 x DEMove(gamma0=1.0)` — measured 1.7-2.1x
+  more effective samples per step on 20- and 26-dimensional wide-prior chains.
+  Snooker is deliberately not offered (emcee 3.1.6's `DESnookerMove` is
+  mis-normalised and biases marginals narrow). Any other value raises at run
+  time; there is no validate()-time guard.
+* `MCMC_INIT_COV` (default unset, V0.8) shapes the initial walker cloud:
+  `'laplace'` takes the directions from a finite-difference Hessian at the
+  seed and the widths from a profile walk along each; any other value is read
+  as the path of an existing emcee HDF5 chain whose sample covariance is used.
+  Both then solve one scale so the typical walker sits ~`ndim/2` in log-prob
+  below the seed. It is consulted ONLY when `MCMC_PERTURBATION <= 0` and the
+  run has a seed (the DE best, or `--seed-params`).
+* `MCMC_PERTURBATION` (default `0.01`) is the initial ball as a fraction of
+  each box width; `<= 0` (V0.8) means "size it automatically" — scales
+  `1e-2 ... 1e-6` are probed and the largest whose median walker still has
+  log-prob `>= seed - ndim/2` is used.
+* Checkpointing (V0.8, point-source only): `run_mcmc(..., checkpoint=path)` —
+  `webui/runjob.py --checkpoint`, default `<run dir>/mcmc_chain.h5` — flushes
+  every step to HDF5 and resumes an existing file automatically, replaying no
+  history and re-seeding no walker. The file carries a `glade_fingerprint`
+  attribute hashing the prior, loss, grid, cosmology and every dimension;
+  a fingerprint or `(nwalkers, ndim)` mismatch is a hard error rather than two
+  posteriors spliced together. Requires `h5py`.
+
+### Cost function (`######` Loss blocks, V0.8)
+
+The loss an optimizer minimises is defined explicitly by a **fenced block**:
+
+```
+######
+# any Python; every built-in name is a local variable
+loss_penalty = 0.0
+for i in range(n_img):
+    if matched[i] and delta_pos[i] > obs_pos_sigma[i]:
+        loss_penalty += 10 * (delta_pos[i] - obs_pos_sigma[i])
+Loss = 1 * chi2_mag + 1 * chi2_pos + loss_penalty
+######
+```
+
+* A fence is a physical line holding nothing but six or more `#`. The first
+  fence opens, the next one closes; the body between them is kept verbatim
+  (a `#` inside it is a Python comment) and never sees the `.dat` grammar.
+  An unterminated fence is a syntax error, so a decorative `######` line
+  outside a block is no longer legal.
+* The body must assign exactly one of `Loss` (the run's cost function) or
+  `Loss_1` / `Loss_2` / `Loss_3` (the cost function of that `fine_tuning`
+  round). `loss` / `LOSS` are rejected with a hint. `import` statements and
+  double-underscore names are rejected; `np` (numpy) and `math` are provided.
+* Built-in variables (point path): `chi2_pos`, `chi2_mag`, `penalty`,
+  `mag_trend`, `mag_trend_raw`, `LOSS_COEF_A`, `LOSS_COEF_B`,
+  `LOSS_PENALTY_PL`, `mag_trend_coef`, `abs_mag`, `n_img`, `n_pred`,
+  `n_missing`, `missing_img_penalty`; per-image arrays (index 0..n_img-1,
+  NaN for an unmatched image) `obs_pos_x/y` [arcsec], `obs_pos_sigma` [mas],
+  `obs_mag`, `obs_mag_err`, `pred_pos_x/y`, `pred_mag`, `delta_pos`,
+  `delta_x`, `delta_y` [mas], `chi2_pos_img`, `chi2_mag_img`, `matched`; and
+  per-image scalars `obs_img<k>_pos_x` … `chi2_mag_img<k>` for k = 1..n_img.
+  Extended-source files get glafic's c2calc components `pos`, `flux`, `td`,
+  `prior_pt`, `pixel`, `prior_ext`, `prior_lens`, `penalty` plus `W_*`,
+  `n_missing`, `missing_img_penalty`. Both modes additionally expose the
+  file's OWN model parameters at the candidate's current values:
+  `<component>_<param>` (schema parameter names, e.g. `anfw1_c`,
+  `sie1_sigma`), `<component>_z`, plus `source_x`, `source_y`, `hubble` —
+  component names sanitized to identifiers, duplicates suffixed `_2`, `_3`,
+  a built-in name winning any collision, and an unknown name reported as
+  `bad_loss` at validation time. They are excluded from `LossConfig`'s repr,
+  so they do not enter the MCMC checkpoint fingerprint. The full annotated list is the locked
+  header of the WebUI's Settings › Cost Function editor
+  (`core.optimize.costfn.header_text`). `Loss = INVALID` rejects a candidate;
+  a non-finite result or an exception inside the block rejects it too (one
+  warning is printed). The `n_missing * missing_img_penalty` term and the
+  image-selection keys stay OUTSIDE the block.
+* **Precedence** when a file is loaded: a `Loss` block in the selected files
+  › explicit legacy keys (`LOSS_COEF_A/B`, `LOSS_PENALTY_PL`; `W_*` for
+  extend) → the historical formula with a `legacy_loss_keys` warning › the
+  active preset of the workspace registry `InputFiles/.cost_functions.json`
+  (injected as the `Loss` key and listed under the applied defaults) › the
+  built-in `legacy` preset, which IS the historical formula and runs on the
+  native numpy path. A `Loss` block whose body is the historical formula is
+  also routed to the native path (bit-identical to every earlier release).
+* **Model parameters** of the candidate are variables too, named after the
+  `.dat`: `<name>_<param>` for every component parameter in glafic order
+  (`anfw1_mass`, `anfw1_c`, `sers1_re`, … — the schema's parameter names;
+  placeholder slots get none), `<name>_z`, plus `source_x`, `source_y` and
+  `hubble`. A non-identifier component name is sanitised (`\W` → `_`), a
+  duplicated one gets `_2`, `_3`, and a built-in name always wins a collision.
+  This is how a parameter prior or penalty is written —
+  `Loss = chi2_pos + chi2_mag + 2 * anfw1_c ** 2` — and the same block sees
+  the same values on the CPU objective, the batched GPU objective, the MCMC
+  log-prob (`logp = -Loss/2`, so `2 * c**2` is a `-c**2` log-prior) and
+  `verify`. Validation dry-runs the block with the file's own names at the
+  search box's midpoint, so a typo (`anfw1_q`) is a `bad_loss` error; the
+  WebUI header/completion and `glade.loss_variables(cfg)` list them.
+* The three legacy keys (and `W_*`) remain valid and are always available as
+  variables inside a block; templates no longer emit them.
+* `Loss` / `Loss_1..3` are reserved algorithm keys since V0.8 (a plain
+  `Loss = 3` assignment is a `bad_loss` error). A `Loss_n` block without an
+  active `fine_tuning` pipeline warns (`loss_round_unused`).
+* Every block is compiled and dry-run on synthetic data at validation time
+  (`bad_loss` errors carry the block-relative line). `glade_output_*.dat`
+  re-emits the block (preset-injected ones included) so results stay
+  self-contained; `tools/verify_to_calcimage.py` copies blocks verbatim.
+* **From Python** (`import glade`) the same block is set on a loaded config,
+  so a script never has to write a `.dat` to change the loss:
+
+  ```python
+  def my_loss(chi2_pos, chi2_mag, delta_pos, obs_pos_sigma, n_img, k=10.0):
+      pen = sum(k * max(delta_pos[i] - obs_pos_sigma[i], 0.0)
+                for i in range(n_img))
+      return chi2_pos + chi2_mag + pen
+
+  glade.set_loss(cfg, my_loss)                        # a function ...
+  glade.set_loss(cfg, "1 * chi2_mag + 1 * chi2_pos")  # ... source or expression
+  glade.set_loss(cfg, preset="hinge")                 # ... or a saved preset
+  glade.set_loss(cfg, my_loss, target="Loss_2")       # a fine_tuning round
+  ```
+
+  A function's parameters name built-in variables; a parameter that has a
+  default keeps it, as a constant. Only the function's *source* is stored
+  (`glade.get_loss(cfg)` gives it back), which is what lets a Python cost
+  function survive the DE / MCMC worker pools and the `glade_output` export
+  — a lambda or a REPL-defined function has no readable source and is
+  rejected with that advice. `glade.clear_loss(cfg)` goes back to the
+  historical formula, `glade.check_loss(f)` compiles and evaluates it once
+  on synthetic data, `glade.loss_variables()` / `glade.loss_header()` list
+  the building blocks, `glade.loss_presets(cfg)` lists the registry, and
+  `glade.loss_text(f)` / `glade.insert_loss(dat_text, f)` render or splice
+  the fenced block for a file. A block set from Python outranks the `.dat`'s
+  own block, exactly as if it had been written into the file
+  (`cfg.loss_origin == "python"`).
+* Compatibility: a GLADE older than V0.8 cannot read a file with a fenced
+  block (it reports a syntax error); V0.8 reads every older file unchanged.
 
 ### User-defined variables
 

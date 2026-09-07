@@ -171,7 +171,8 @@ class OptProblem:
                     params.append(v)
                 else:  # Bounds -> from candidate
                     params.append(ov[("comp_param", comp.index, j)])
-            sc = SceneComponent(_glafic_key(comp.type), float(z), params)
+            sc = SceneComponent(_glafic_key(comp.type), float(z), params,
+                                category_override=comp.category_override)
             (extends if schema.is_extend_model(comp.type) else components).append(sc)
 
         return Scene(

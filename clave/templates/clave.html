@@ -36,6 +36,20 @@ body{background:#fff;color:var(--tx);font-family:'Segoe UI',system-ui,sans-serif
 .gpu-badge{font-size:9px;font-weight:800;padding:1px 5px;border-radius:4px;letter-spacing:.06em;background:var(--bg3);color:var(--tx3);border:1px solid var(--bdr2);transition:all .2s}
 .gpu-badge.cuda{background:#16a34a;color:#fff;border-color:#16a34a}
 .gpu-badge.unavail{opacity:.4}
+/* settings (gear) */
+.tb-ic{padding:4px 9px;font-size:15px;line-height:1.2}
+.set-body{flex:1;display:flex;min-height:250px;overflow:hidden}
+.set-nav{width:132px;border-right:1px solid var(--bdr);background:var(--bg2);padding:10px 0;flex-shrink:0}
+.set-tab{padding:8px 14px;font-size:12px;font-weight:600;color:var(--tx2);cursor:pointer;border-left:3px solid transparent;transition:all .12s;user-select:none}
+.set-tab:hover{background:var(--bg3)}
+.set-tab.active{color:var(--ac);border-left-color:var(--ac);background:#fff}
+.set-pg{flex:1;overflow-y:auto;padding:16px 18px;display:none}
+.set-pg.open{display:block}
+.set-row{margin-bottom:14px}
+.set-chk{display:flex;align-items:center;gap:7px;font-size:12px;font-weight:600;color:var(--tx2);cursor:pointer;user-select:none}
+.set-eff{font-size:11px;color:var(--tx2);background:var(--bg2);border:1px solid var(--bdr);border-radius:7px;padding:7px 10px;line-height:1.7}
+.set-note{font-size:11px;color:var(--tx3);margin-top:10px;line-height:1.5}
+.pi:disabled{background:var(--bg3);color:var(--tx3);cursor:not-allowed}
 #main-area{flex:1;position:relative;overflow:hidden}
 #cnv{position:absolute;inset:0;width:100%;height:100%;display:block;cursor:default}
 #cnv.panning{cursor:grab}
@@ -148,6 +162,7 @@ body{background:#fff;color:var(--tx);font-family:'Segoe UI',system-ui,sans-serif
     <span class="gpu-toggle-lbl" id="lbl-gpu">GPU</span>
     <span class="gpu-badge unavail" id="gpu-badge">—</span>
   </div>
+  <button class="tb-btn tb-ic" id="btn-settings" title="设置">&#9881;</button>
   <div class="tb-gap"></div>
   <div id="sdot"></div><span id="stxt">就绪</span>
   <div class="tb-sep"></div>
@@ -231,12 +246,45 @@ body{background:#fff;color:var(--tx);font-family:'Segoe UI',system-ui,sans-serif
   </div>
 </div>
 
+<!-- Settings Dialog (gear) -->
+<div class="dlg-ov" id="dlg-set">
+  <div class="dlg-box" style="width:min(92vw,600px)">
+    <div class="dlg-hdr"><div class="dlg-ttl" id="dlg-set-ttl">设置</div><button class="dlg-x" id="close-set">&#x2715;</button></div>
+    <div class="set-body">
+      <div class="set-nav">
+        <div class="set-tab active" data-pg="res" id="set-tab-res">分辨率</div>
+      </div>
+      <div class="set-pg open" id="set-pg-res">
+        <div class="set-row">
+          <label class="set-chk"><input type="checkbox" id="set-pp-auto" checked><span id="lbl-pp-auto">自动（随视场自适应）</span></label>
+        </div>
+        <div class="set-row pf">
+          <label class="pl" id="lbl-pp">点源网格间距 pix_poi<span class="pu">(arcsec)</span></label>
+          <input class="pi" id="set-pp" type="number" step="0.01" min="0.001">
+        </div>
+        <div class="set-row pf">
+          <label class="pl" id="lbl-ml">自适应细化层数 maxlev<span class="pu">(1–8)</span></label>
+          <input class="pi" id="set-ml" type="number" step="1" min="1" max="8">
+        </div>
+        <div class="set-eff" id="set-eff">—</div>
+        <div class="set-note" id="set-note"></div>
+      </div>
+    </div>
+    <div class="dlg-foot">
+      <button class="btn btn-e" id="set-reset">恢复默认</button>
+      <div style="flex:1"></div>
+      <button class="btn" id="set-cancel">取消</button>
+      <button class="btn btn-p" id="set-ok">应用</button>
+    </div>
+  </div>
+</div>
+
 <div id="toast"></div>
 <script>
 /* ===== I18N ===== */
 const I={
-zh:{sub:'引力透镜模拟计算器',addSrc:'添加光源',addLens:'添加透镜',exp:'导出到 GLADE',calc:'计算像位置',dlgSrc:'添加光源',dlgLens:'添加透镜',editSrc:'编辑光源',editLens:'编辑透镜',srcType:'光源类型',lensType:'透镜类型',edTog:'切换文本编辑器',ok:'确认添加',upd:'更新',cancel:'取消',rt:'实时模式',st:'稳定模式',rdy:'就绪',comp:'计算中...',done:'完成',err:'错误',srcHint:'格式: type  z  x(arcsec)  y(arcsec)',lensHint:'格式: type  z  p1  x  y  e  pa  r1  r2',srcSec:'光源 Sources',lensSec:'透镜 Lenses',srcItem:'光源',lock:'锁定',unlock:'解锁',gpuOn:'GPU计算',gpuOff:'CPU计算',imgSec:'像 Images',noImg:'(无像)',imported:'已导入',docTitle:'Clave — 引力透镜计算器',dragSort:'拖动排序',typeSearch:'搜索类型...',noRes:'无结果',gpuTgl:'切换计算后端',gpuSup:'支持模型',gpuErr:'GPU错误',lockOn:'已锁定',lockOff:'已解锁',expSaved:'已导出到 GLADE:',expDone:'已导出',expFail:'导出失败',expInvalid:'导出文件校验未通过'},
-en:{sub:'Gravitational Lens Calculator',addSrc:'ADD SOURCE',addLens:'ADD LENS',exp:'Export to GLADE',calc:'Calculate',dlgSrc:'Add Source',dlgLens:'Add Lens',editSrc:'Edit Source',editLens:'Edit Lens',srcType:'Source Type',lensType:'Lens Type',edTog:'Editor Mode',ok:'Enter',upd:'Update',cancel:'Cancel',rt:'Realtime Mode',st:'Stable Mode',rdy:'Ready',comp:'Computing...',done:'Done',err:'Error',srcHint:'Format: type  z  x(arcsec)  y(arcsec)',lensHint:'Format: type  z  p1  x  y  e  pa  r1  r2',srcSec:'Sources',lensSec:'Lenses',srcItem:'Source',lock:'Lock',unlock:'Unlock',gpuOn:'GPU Mode',gpuOff:'CPU Mode',imgSec:'Images',noImg:'(no images)',imported:'Imported',docTitle:'Clave — Gravitational Lens Calculator',dragSort:'Drag to reorder',typeSearch:'Search types...',noRes:'No results',gpuTgl:'Switch compute backend',gpuSup:'Supported models',gpuErr:'GPU error',lockOn:'Locked',lockOff:'Unlocked',expSaved:'Exported to GLADE:',expDone:'Exported',expFail:'Export failed',expInvalid:'Exported file failed validation'}
+zh:{sub:'引力透镜模拟计算器',addSrc:'添加光源',addLens:'添加透镜',exp:'导出到 GLADE',calc:'计算像位置',dlgSrc:'添加光源',dlgLens:'添加透镜',editSrc:'编辑光源',editLens:'编辑透镜',srcType:'光源类型',lensType:'透镜类型',edTog:'切换文本编辑器',ok:'确认添加',upd:'更新',cancel:'取消',rt:'实时模式',st:'稳定模式',rdy:'就绪',comp:'计算中...',done:'完成',err:'错误',srcHint:'格式: type  z  x(arcsec)  y(arcsec)',lensHint:'格式: type  z  p1  x  y  e  pa  r1  r2',srcSec:'光源 Sources',lensSec:'透镜 Lenses',srcItem:'光源',lock:'锁定',unlock:'解锁',gpuOn:'GPU计算',gpuOff:'CPU计算',imgSec:'像 Images',noImg:'(无像)',imported:'已导入',docTitle:'Clave — 引力透镜计算器',dragSort:'拖动排序',typeSearch:'搜索类型...',noRes:'无结果',gpuTgl:'切换计算后端',gpuSup:'支持模型',gpuErr:'GPU错误',lockOn:'已锁定',lockOff:'已解锁',expSaved:'已导出到 GLADE:',expDone:'已导出',expFail:'导出失败',expInvalid:'导出文件校验未通过',set:'设置',tabRes:'分辨率',ppAuto:'自动（随视场自适应）',ppLbl:'点源网格间距 pix_poi',mlLbl:'自适应细化层数 maxlev',dpLbl:'最细有效网格',effLbl:'上次计算实际使用',resNote:'更小的 pix_poi、更高的 maxlev = 更精细的找像网格（可分辨更近的像对），计算更慢。手动设置会被钳制到安全范围：最细有效网格 ≤ 4096×4096、初始网格 ≤ 1024×1024、maxlev ≤ 8。导出的 .dat 使用相同的网格设置。',reset:'恢复默认',apply:'应用',applied:'已应用，重新计算...'},
+en:{sub:'Gravitational Lens Calculator',addSrc:'ADD SOURCE',addLens:'ADD LENS',exp:'Export to GLADE',calc:'Calculate',dlgSrc:'Add Source',dlgLens:'Add Lens',editSrc:'Edit Source',editLens:'Edit Lens',srcType:'Source Type',lensType:'Lens Type',edTog:'Editor Mode',ok:'Enter',upd:'Update',cancel:'Cancel',rt:'Realtime Mode',st:'Stable Mode',rdy:'Ready',comp:'Computing...',done:'Done',err:'Error',srcHint:'Format: type  z  x(arcsec)  y(arcsec)',lensHint:'Format: type  z  p1  x  y  e  pa  r1  r2',srcSec:'Sources',lensSec:'Lenses',srcItem:'Source',lock:'Lock',unlock:'Unlock',gpuOn:'GPU Mode',gpuOff:'CPU Mode',imgSec:'Images',noImg:'(no images)',imported:'Imported',docTitle:'Clave — Gravitational Lens Calculator',dragSort:'Drag to reorder',typeSearch:'Search types...',noRes:'No results',gpuTgl:'Switch compute backend',gpuSup:'Supported models',gpuErr:'GPU error',lockOn:'Locked',lockOff:'Unlocked',expSaved:'Exported to GLADE:',expDone:'Exported',expFail:'Export failed',expInvalid:'Exported file failed validation',set:'Settings',tabRes:'Resolution',ppAuto:'Auto (adapts to the scene)',ppLbl:'Point-grid spacing pix_poi',mlLbl:'Adaptive refine levels maxlev',dpLbl:'Finest effective grid',effLbl:'Last run used',resNote:'Smaller pix_poi / higher maxlev = a finer image-finding grid (resolves closer image pairs) but slower. Manual settings are clamped to a safe range: finest effective grid ≤ 4096×4096, initial grid ≤ 1024×1024, maxlev ≤ 8. Exported .dat files use the same grid settings.',reset:'Reset defaults',apply:'Apply',applied:'Applied, recomputing...'}
 };
 
 /* ===== LENS SCHEMAS ===== */
@@ -268,7 +316,7 @@ const _lang0=(()=>{try{
   const s=localStorage.getItem('glade_lang');
   if(s==='zh'||s==='en')return s;
 }catch(e){}return 'zh';})();
-const S={lenses:[],sources:[],images:[],view:{ox:0,oy:0,ppa:150},drag:null,altDown:false,mode:'realtime',lang:_lang0,computing:false,hideImages:false,lastCt:0,nid:1,ci:0,selected:null,backend:'cpu',gpuStat:null};
+const S={lenses:[],sources:[],images:[],view:{ox:0,oy:0,ppa:150},drag:null,altDown:false,mode:'realtime',lang:_lang0,computing:false,hideImages:false,lastCt:0,nid:1,ci:0,selected:null,backend:'cpu',gpuStat:null,settings:null,lastGrid:null};
 let _editMode=null; // null | {kind:'lens'|'src', id:Number}
 
 /* ===== ROTATION HANDLE ===== */
@@ -535,9 +583,12 @@ function schedComp(imm){
 async function doComp(){
   if(S.computing)return;S.computing=true;setStatus('busy',t('comp'));
   try{
-    const r=await fetch('/clave/api/findimg',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({lenses:S.lenses,sources:S.sources,backend:S.backend})});
+    const r=await fetch('/clave/api/findimg',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({lenses:S.lenses,sources:S.sources,backend:S.backend,settings:setPayload()})});
     const d=await r.json();
-    if(d.ok){S.images=d.results||[];setStatus('ok',t('done')+(S.backend==='gpu'?' (GPU)':''));}
+    if(d.ok){
+      S.images=d.results||[];setStatus('ok',t('done')+(S.backend==='gpu'?' (GPU)':''));
+      if(d.grid){S.lastGrid=d.grid;if(document.getElementById('dlg-set').classList.contains('open'))updSetEff();}
+    }
     else{
       const msg=d.error||'';
       setStatus('err','Err: '+msg.slice(0,60));
@@ -1061,7 +1112,7 @@ document.getElementById('btn-mode').addEventListener('click',()=>{
 document.getElementById('calc-btn').addEventListener('click',()=>{S.hideImages=false;schedComp(true);});
 document.getElementById('export-btn').addEventListener('click',async()=>{
   try{
-    const r=await fetch('/clave/api/export',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({lenses:S.lenses,sources:S.sources,results:S.images})});
+    const r=await fetch('/clave/api/export',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({lenses:S.lenses,sources:S.sources,results:S.images,settings:setPayload()})});
     const d=await r.json();
     if(!d.ok){toast(t('expFail')+(d.error?': '+d.error.slice(0,80):''),3000);return;}
     const ts=new Date(),pad=n=>String(n).padStart(2,'0');
@@ -1083,6 +1134,67 @@ document.getElementById('export-btn').addEventListener('click',async()=>{
     else toast(saved?t('expSaved')+' '+saved:t('expDone')+' '+fname);
   }catch(e){toast(t('expFail'));}
 });
+
+/* ===== SETTINGS (gear dialog) ===== */
+const SET_DEF={ppAuto:true,pp:0.05,ml:5};
+function loadSettings(){
+  try{
+    const s=JSON.parse(localStorage.getItem('clave_settings'));
+    if(s&&typeof s==='object')return{ppAuto:s.ppAuto!==false,pp:+s.pp>0?+s.pp:SET_DEF.pp,ml:Math.min(8,Math.max(1,Math.round(+s.ml)||SET_DEF.ml))};
+  }catch(e){}
+  return{...SET_DEF};
+}
+// payload sent with every findimg/export request; null = auto/default —
+// an all-null payload keeps the server on the pure-auto path (no safety
+// floor applied), bit-identical to pre-settings behaviour
+function setPayload(){const st=S.settings||SET_DEF;return{pix_poi:st.ppAuto?null:st.pp,maxlev:st.ml===SET_DEF.ml?null:st.ml};}
+const fmtArc=v=>{v=+v;return v>=0.01?parseFloat(v.toFixed(4)).toString():v.toPrecision(2);};
+function updSetEff(){
+  const auto=document.getElementById('set-pp-auto').checked;
+  const ppIn=document.getElementById('set-pp');
+  ppIn.disabled=auto;
+  const ml=Math.min(8,Math.max(1,Math.round(+document.getElementById('set-ml').value)||SET_DEF.ml));
+  const pp=auto?(S.lastGrid?+S.lastGrid.pix_poi:null):(+ppIn.value>0?+ppIn.value:null);
+  let h='';
+  if(pp){
+    const dp=pp/Math.pow(2,ml-1);
+    h+=t('dpLbl')+': dp ≈ '+(dp<0.1?(dp*1000).toPrecision(3)+' mas':fmtArc(dp)+'"')+' <span style="color:var(--tx3)">(pix_poi / 2<sup>'+(ml-1)+'</sup>)</span>';
+  }
+  if(S.lastGrid)h+=(h?'<br>':'')+t('effLbl')+': pix_poi='+fmtArc(S.lastGrid.pix_poi)+'" · maxlev='+S.lastGrid.maxlev;
+  document.getElementById('set-eff').innerHTML=h||'—';
+}
+function fillSetForm(st){
+  document.getElementById('set-pp-auto').checked=st.ppAuto;
+  document.getElementById('set-pp').value=st.pp;
+  document.getElementById('set-ml').value=st.ml;
+  updSetEff();
+}
+document.getElementById('btn-settings').addEventListener('click',()=>{fillSetForm(S.settings);openDlg('dlg-set');});
+document.getElementById('close-set').onclick=()=>closeDlg('dlg-set');
+document.getElementById('set-cancel').onclick=()=>closeDlg('dlg-set');
+document.getElementById('set-reset').onclick=()=>fillSetForm({...SET_DEF});
+document.getElementById('set-pp-auto').addEventListener('change',e=>{
+  // switching to manual: prefill with the last effective auto value
+  if(!e.target.checked&&S.lastGrid)document.getElementById('set-pp').value=+(+S.lastGrid.pix_poi).toPrecision(3);
+  updSetEff();
+});
+document.getElementById('set-pp').addEventListener('input',updSetEff);
+document.getElementById('set-ml').addEventListener('input',updSetEff);
+document.getElementById('set-ok').onclick=()=>{
+  const auto=document.getElementById('set-pp-auto').checked;
+  const pp=+document.getElementById('set-pp').value;
+  const ml=Math.min(8,Math.max(1,Math.round(+document.getElementById('set-ml').value)||SET_DEF.ml));
+  S.settings={ppAuto:auto,pp:pp>0?pp:SET_DEF.pp,ml};
+  try{localStorage.setItem('clave_settings',JSON.stringify(S.settings));}catch(e){}
+  closeDlg('dlg-set');
+  if(S.lenses.length&&S.sources.length){toast(t('applied'));schedComp(true);}
+};
+// page nav (single "res" page today; ready for more pages)
+document.querySelectorAll('.set-tab').forEach(tab=>tab.addEventListener('click',()=>{
+  document.querySelectorAll('.set-tab').forEach(x=>x.classList.toggle('active',x===tab));
+  document.querySelectorAll('.set-pg').forEach(p=>p.classList.toggle('open',p.id==='set-pg-'+tab.dataset.pg));
+}));
+S.settings=loadSettings();
 
 /* ===== UTILS ===== */
 const t=k=>I[S.lang][k]||k;
@@ -1117,6 +1229,17 @@ function applyLang(){
   document.getElementById('src-cancel').textContent=t('cancel');
   document.getElementById('lens-cancel').textContent=t('cancel');
   document.getElementById('btn-mode').textContent=t(S.mode==='realtime'?'rt':'st');
+  document.getElementById('btn-settings').title=t('set');
+  document.getElementById('dlg-set-ttl').textContent=t('set');
+  document.getElementById('set-tab-res').textContent=t('tabRes');
+  document.getElementById('lbl-pp-auto').textContent=t('ppAuto');
+  document.getElementById('lbl-pp').innerHTML=t('ppLbl')+'<span class="pu">(arcsec)</span>';
+  document.getElementById('lbl-ml').innerHTML=t('mlLbl')+'<span class="pu">(1–8)</span>';
+  document.getElementById('set-note').textContent=t('resNote');
+  document.getElementById('set-reset').textContent=t('reset');
+  document.getElementById('set-cancel').textContent=t('cancel');
+  document.getElementById('set-ok').textContent=t('apply');
+  updSetEff();
   document.getElementById('src-ed-hint').textContent=t('srcHint');
   document.getElementById('lens-ed-hint').textContent=t('lensHint');
   document.getElementById('lbl-src-sec').textContent=t('srcSec');

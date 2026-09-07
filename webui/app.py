@@ -309,6 +309,237 @@ def units_save():
 
 
 # --------------------------------------------------------------------------- #
+# cost-function presets (V0.8 Settings > Cost Function)
+# --------------------------------------------------------------------------- #
+def _costfn_registry_path() -> str:
+    from core.optimize import costfn
+    return os.path.join(INPUT_DIR, costfn.REGISTRY_FILENAME)
+
+
+def _costfn_public(reg: dict, lang: str) -> tuple[list, dict]:
+    key = "description_zh" if lang == "zh" else "description_en"
+    presets = [{"name": p["name"], "mode": p["mode"], "code": p["code"],
+                "builtin": bool(p.get("builtin")),
+                "description": p.get(key) or p.get("description_en") or ""}
+               for p in reg.get("presets", [])]
+    return presets, dict(reg.get("active", {}))
+
+
+def _costfn_block(code: str):
+    """A CodeBlock for editor text (target detected from the code itself)."""
+    from core.format.parser import block_target
+    from core.format.values import CodeBlock
+    if code and not code.endswith("\n"):
+        code += "\n"
+    name = block_target(code, 1, None)
+    return CodeBlock(source=code, name=name)
+
+
+def _costfn_file_info(rel: str) -> dict:
+    """mode / n_img / fenced blocks of a workspace .dat (best effort)."""
+    from core.format.config import merge
+    from core.format.parser import parse_text
+    from core.format.values import CodeBlock
+    from core.optimize import costfn
+    text = store.read(rel)
+    pf = parse_text(text, path=rel)
+    blocks = {a.name: {"code": a.value.source, "target": a.name}
+              for a in pf.assignments if isinstance(a.value, CodeBlock)}
+    cfg, _issues = merge([pf])
+    return {"mode": costfn.config_mode(cfg),
+            "n_img": costfn.config_n_img(cfg), "blocks": blocks,
+            # the file's model-parameter variables: docs for the header /
+            # completion list, midpoint values for the dry run
+            "model_docs": costfn.model_var_docs(cfg),
+            "model": costfn.config_model(cfg)}
+
+
+def _costfn_model(rel: str) -> dict:
+    """Model-parameter values of a workspace .dat for a dry run (``{}`` when
+    there is no file or it does not parse)."""
+    if not rel:
+        return {}
+    try:
+        return _costfn_file_info(rel)["model"]
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _costfn_error(exc) -> tuple:
+    line = getattr(exc, "line", None)
+    if line is None:
+        line = getattr(exc, "lineno", None)
+    return str(exc), line
+
+
+@app.route("/api/costfn")
+def costfn_get():
+    """Header text, built-in variables, presets and the active selection for
+    the Settings > Cost Function page; with ``?path=`` the mode, image count
+    and existing fenced blocks come from that workspace .dat."""
+    from core.optimize import costfn
+    lang = "zh" if request.args.get("lang") == "zh" else "en"
+    mode = request.args.get("mode") or None
+    rel = request.args.get("path") or ""
+    n_img, blocks, model_docs = 4, {}, []
+    if rel:
+        try:
+            info = _costfn_file_info(rel)
+            mode, n_img, blocks = info["mode"], info["n_img"], info["blocks"]
+            model_docs = info["model_docs"]
+        except Exception:  # noqa: BLE001 — unparsable/missing file: defaults
+            pass
+    if mode not in costfn.MODES:
+        mode = "point"
+    try:
+        reg = costfn.load_registry(_costfn_registry_path())
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    presets, active = _costfn_public(reg, lang)
+    dk = "doc_zh" if lang == "zh" else "doc_en"
+    return jsonify({
+        "mode": mode, "n_img": n_img,
+        "header": costfn.header_text(mode, n_img, lang, model=model_docs),
+        "variables": [{"name": v["name"], "doc": v[dk]}
+                      for v in costfn.variable_names(mode, n_img, model=model_docs)],
+        "presets": presets, "active": active,
+        "targets": list(costfn.TARGETS), "file_blocks": blocks,
+    })
+
+
+@app.route("/api/costfn/validate", methods=["POST"])
+def costfn_validate():
+    from core.format.diagnostics import GladeSyntaxError
+    from core.optimize import costfn
+    data = request.get_json(force=True)
+    code = str(data.get("code", ""))
+    mode = data.get("mode") if data.get("mode") in costfn.MODES else "point"
+    try:
+        n_img = int(data.get("n_img", 4) or 4)
+    except (TypeError, ValueError):
+        n_img = 4
+    model = _costfn_model(str(data.get("path") or ""))
+    try:
+        block = _costfn_block(code)
+        value = costfn.dry_run(block, mode, n_img, model=model)
+    except (GladeSyntaxError, costfn.LossEvalError) as exc:
+        msg, line = _costfn_error(exc)
+        return jsonify({"ok": False, "error": msg, "line": line})
+    return jsonify({"ok": True, "value": value})
+
+
+@app.route("/api/costfn/save", methods=["POST"])
+def costfn_save():
+    """Validate, store (normalised to assign ``Loss``), optionally activate,
+    and return the fenced block text for the requested target."""
+    from core.format.diagnostics import GladeSyntaxError
+    from core.optimize import costfn
+    data = request.get_json(force=True)
+    name = str(data.get("name", "")).strip()
+    if not costfn.NAME_RE.match(name):
+        return jsonify({"error": "invalid preset name (letters, digits, '_' "
+                        "and '-' only, at most 40 characters)"}), 400
+    code = str(data.get("code", ""))
+    mode = data.get("mode") if data.get("mode") in costfn.MODES else "point"
+    target = data.get("target") or "Loss"
+    if target not in costfn.TARGETS:
+        return jsonify({"error": f"target must be one of {', '.join(costfn.TARGETS)}"}), 400
+    activate = bool(data.get("activate", True))
+    # a preset that prices a model parameter is validated against the open
+    # file's names (a generic preset still has to pass without them)
+    model = _costfn_model(str(data.get("path") or ""))
+    try:
+        block = _costfn_block(code)
+        costfn.dry_run(block, mode, 4, model=model)
+        canonical = costfn.rename_target(block.source, "Loss")
+        block_text = costfn.fenced_text(block.source, target)
+    except (GladeSyntaxError, costfn.LossEvalError, ValueError, SyntaxError) as exc:
+        msg, line = _costfn_error(exc)
+        return jsonify({"error": msg, "line": line}), 400
+    path = _costfn_registry_path()
+    try:
+        reg = costfn.load_registry(path)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    existing = costfn.find_preset(reg, name)
+    builtin_names = {b["name"] for b in costfn.BUILTIN_PRESETS}
+    entry = {"name": name, "mode": mode, "code": canonical,
+             "builtin": bool(existing.get("builtin")) if existing else name in builtin_names,
+             "description_en": (existing or {}).get("description_en", ""),
+             "description_zh": (existing or {}).get("description_zh", "")}
+    if existing:
+        reg["presets"] = [entry if p["name"] == name else p for p in reg["presets"]]
+    else:
+        reg["presets"].append(entry)
+    if activate:
+        reg["active"][mode] = name
+    try:
+        costfn.save_registry(path, reg)
+    except OSError as exc:
+        return jsonify({"error": str(exc)}), 400
+    lang = "zh" if data.get("lang") == "zh" else "en"
+    presets, active = _costfn_public(reg, lang)
+    return jsonify({"ok": True, "name": name, "presets": presets,
+                    "active": active, "block": block_text})
+
+
+@app.route("/api/costfn/delete", methods=["POST"])
+def costfn_delete():
+    from core.optimize import costfn
+    data = request.get_json(force=True)
+    name = str(data.get("name", "")).strip()
+    path = _costfn_registry_path()
+    try:
+        reg = costfn.load_registry(path)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    p = costfn.find_preset(reg, name)
+    if p is None:
+        return jsonify({"error": f"no preset named {name!r}"}), 400
+    reg["presets"] = [q for q in reg["presets"] if q["name"] != name]
+    for mode in costfn.MODES:
+        if reg["active"].get(mode) == name:
+            fallback = costfn.DEFAULT_ACTIVE[mode]
+            reg["active"][mode] = fallback if costfn.find_preset(reg, fallback) else None
+    costfn.save_registry(path, reg)
+    presets, active = _costfn_public(reg, "en")
+    return jsonify({"ok": True, "presets": presets, "active": active})
+
+
+@app.route("/api/costfn/restore", methods=["POST"])
+def costfn_restore():
+    from core.optimize import costfn
+    path = _costfn_registry_path()
+    try:
+        reg = costfn.load_registry(path)
+    except ValueError:
+        reg = costfn.default_registry()
+    reg = costfn.restore_builtins(reg)
+    costfn.save_registry(path, reg)
+    presets, active = _costfn_public(reg, "en")
+    return jsonify({"ok": True, "presets": presets, "active": active})
+
+
+@app.route("/api/costfn/activate", methods=["POST"])
+def costfn_activate():
+    from core.optimize import costfn
+    data = request.get_json(force=True)
+    name = str(data.get("name", "")).strip()
+    mode = data.get("mode") if data.get("mode") in costfn.MODES else "point"
+    path = _costfn_registry_path()
+    try:
+        reg = costfn.load_registry(path)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    p = costfn.find_preset(reg, name)
+    if p is None or p["mode"] != mode:
+        return jsonify({"error": f"no {mode} preset named {name!r}"}), 400
+    reg["active"][mode] = name
+    costfn.save_registry(path, reg)
+    return jsonify({"ok": True, "active": dict(reg["active"])})
+
+
+# --------------------------------------------------------------------------- #
 # run (validate -> confirm defaults -> spawn terminal -> SSE)
 # --------------------------------------------------------------------------- #
 # MCMC-only rails and the engine each one drives. 'mcmc-gpu' samples with the

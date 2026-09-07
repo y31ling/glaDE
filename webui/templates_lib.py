@@ -16,8 +16,37 @@ if _ROOT not in sys.path:
 
 from core.format import schema  # noqa: E402
 from core.format import units as _units  # noqa: E402
+from core.optimize import costfn as _costfn  # noqa: E402
 
 _INPUT_DIR = os.path.join(_ROOT, "InputFiles")
+
+# V0.8: the cost function is an explicit ###### Loss block (Settings > Cost
+# Function). The algorithm snippets end with the registry's active preset for
+# the file's mode; the legacy LOSS_COEF_* / W_* keys are no longer emitted.
+_LOSS_NOTE = ("# cost function: the ###### Loss block below (edit it in Settings > Cost\n"
+              "# Function); the legacy LOSS_COEF_A/B / LOSS_PENALTY_PL keys are still\n"
+              "# accepted but a Loss block takes precedence\n")
+_LOSS_NOTE_EXT = ("# cost function: the ###### Loss block below over glafic's c2calc\n"
+                  "# components (edit it in Settings > Cost Function); the legacy W_*\n"
+                  "# weight keys are still accepted but a Loss block takes precedence\n")
+
+
+def _active_loss_block(mode: str) -> str:
+    """The fenced block of the registry's active preset for *mode* (built-in
+    legacy formula when there is no registry)."""
+    try:
+        reg = _costfn.load_registry(_costfn.registry_search([_INPUT_DIR]))
+        p = _costfn.active_preset(reg, mode)
+    except ValueError:
+        p = None
+    if p is None:
+        p = _costfn.find_preset(_costfn.default_registry(),
+                                _costfn.DEFAULT_ACTIVE[mode])
+    return _costfn.fenced_text(p["code"], "Loss")
+
+
+def _with_loss(snippet: str, mode: str = "point") -> str:
+    return snippet.rstrip("\n") + "\n\n" + _active_loss_block(mode)
 
 DISPLAY_NAME = {
     "point": "point-mass", "jaffe": "p-jaffe", "sers": "Sersic", "sie": "SIE",
@@ -80,12 +109,19 @@ def _source_point(labels: dict) -> str:
 
 
 DE_CPU = """# Algorithm: Differential Evolution on the CPU (glafic) backend
-LOSS_COEF_A = $float        # weight on position chi2, e.g. 4
-LOSS_COEF_B = $float        # weight on magnification chi2, e.g. 1
-LOSS_PENALTY_PL = $float    # per-image over-tolerance penalty, e.g. 10000
-missing_img_penalty = $float # per-missing-image penalty when a candidate forms
+""" + _LOSS_NOTE + """missing_img_penalty = $float # per-missing-image penalty when a candidate forms
                             # FEWER images than observed; 0 = hard-reject (default)
 abs_mag = True              # compare |mu| (parity-insensitive, default); False = signed
+# center_image_ignore = True  # drop the image nearest the lens centre only when
+                            # its |mu| < ignore_center_mag; False = always drop
+                            # the faintest at n_obs+1 (pre-V0.7.3 rule)
+# ignore_center_mag = 0.1   # |mu| threshold for the central-image drop
+# ignore_global_mag = 0.0   # drop ANY image with |mu| below this (0 = off)
+# auto_check = 2            # micro-image audit: True (default) = optimistic-
+                            # bound gates; 2 = strict gates (audit only a
+                            # candidate beating the previous generation's best
+                            # with actual fixed chi2 <= 300 - much faster when
+                            # every image sits in a trigger zone, e.g. king)
 DE_MAXITER = $int           # e.g. 650
 DE_POPSIZE = $int           # population multiplier, e.g. 64
 DE_SEED = $int              # e.g. 42
@@ -105,12 +141,19 @@ DE_GPU = """# Algorithm: Differential Evolution on the GPU (Rhongomyniad) backen
 gpu_precision = $int        # 64 = fp64 (default) | 48 = mixed (fp32 fields,
                             # fp64 Newton refine) | 32 = fp32 — 48/32 speed up
                             # Schramm-heavy models (sers/nfw/...) on consumer GPUs
-LOSS_COEF_A = $float        # weight on position chi2, e.g. 4
-LOSS_COEF_B = $float        # weight on magnification chi2, e.g. 1
-LOSS_PENALTY_PL = $float    # per-image over-tolerance penalty, e.g. 10000
-missing_img_penalty = $float # per-missing-image penalty when a candidate forms
+""" + _LOSS_NOTE + """missing_img_penalty = $float # per-missing-image penalty when a candidate forms
                             # FEWER images than observed; 0 = hard-reject (default)
 abs_mag = True              # compare |mu| (parity-insensitive, default); False = signed
+# center_image_ignore = True  # drop the image nearest the lens centre only when
+                            # its |mu| < ignore_center_mag; False = always drop
+                            # the faintest at n_obs+1 (pre-V0.7.3 rule)
+# ignore_center_mag = 0.1   # |mu| threshold for the central-image drop
+# ignore_global_mag = 0.0   # drop ANY image with |mu| below this (0 = off)
+# auto_check = 2            # micro-image audit: True (default) = optimistic-
+                            # bound gates; 2 = strict gates (audit only a
+                            # candidate beating the previous generation's best
+                            # with actual fixed chi2 <= 300 - much faster when
+                            # every image sits in a trigger zone, e.g. king)
 DE_MAXITER = $int           # e.g. 650
 DE_POPSIZE = $int           # population multiplier, e.g. 64
 DE_SEED = $int              # e.g. 42
@@ -141,15 +184,9 @@ flag_extnorm = $int         # source norm: 0 = peak brightness, 1 = total flux, 
 """
 
 DE_EXTEND = """# Algorithm: Differential Evolution for an extended-source (CPU) run.
-# The loss is glafic's c2calc broken into components, each with its own weight;
-# all weights at 1.0 reproduce glafic's c2calc exactly. The point-only legacy
-# case corresponds to W_POS, W_FLUX non-zero and the rest zero.
-W_POS = $float              # image-position chi2 weight, e.g. 1.0
-W_FLUX = $float             # flux / magnitude chi2 weight, e.g. 1.0
-W_TD = $float               # time-delay chi2 weight, e.g. 1.0
-W_EXT = $float              # extended-source pixel chi2 weight, e.g. 1.0
-W_PRIOR = $float            # parameter-prior chi2 weight, e.g. 1.0
-missing_img_penalty = $float # per-missing-image penalty when the SN forms FEWER
+# The loss combines glafic's c2calc components (pos, flux, td, prior_pt, pixel,
+# prior_ext, prior_lens, penalty); with unit weights it is exactly c2calc.
+""" + _LOSS_NOTE_EXT + """missing_img_penalty = $float # per-missing-image penalty when the SN forms FEWER
                             # images than observed; 0 = glafic's flat reject (default)
 DE_MAXITER = $int           # e.g. 400
 DE_POPSIZE = $int           # population multiplier, e.g. 32
@@ -163,11 +200,12 @@ DE_WORKERS = $int           # -1 = all CPU cores
 # --- BIPOP-CMA-ES / jSO algorithm snippets (V0.7) ------------------------- #
 # The OPTIMIZER key selects the point-source algorithm; the commented keys below
 # tune it (0 = auto where noted). Uncommented loss/verify keys are shared with DE.
-_ALGO_TAIL = """LOSS_COEF_A = $float        # weight on position chi2, e.g. 4
-LOSS_COEF_B = $float        # weight on magnification chi2, e.g. 1
-LOSS_PENALTY_PL = $float    # per-image over-tolerance penalty, e.g. 10000
-missing_img_penalty = $float # per-missing-image penalty; 0 = hard-reject (default)
+_ALGO_TAIL = _LOSS_NOTE + """missing_img_penalty = $float # per-missing-image penalty; 0 = hard-reject (default)
 abs_mag = True              # compare |mu| (parity-insensitive, default); False = signed
+# center_image_ignore = True  # conditional central-image drop (|mu| < ignore_center_mag)
+# ignore_center_mag = 0.1   # |mu| threshold for the central-image drop
+# ignore_global_mag = 0.0   # drop ANY image with |mu| below this (0 = off)
+# auto_check = 2            # 2 = strict audit gates (beat prev best + chi2 <= 300)
 glafic_verified = True      # after the run, independently re-run the glafic binary
 """
 
@@ -209,17 +247,36 @@ JSO_GPU = ("# Algorithm: jSO on the GPU (Rhongomyniad) backend.\n"
 FINE_TUNING = """# Fine-tuning: staged macro -> substructure -> joint-polish pipeline.
 # Round 1 removes the substructure and fits the macro (main lens + source);
 # the top_k diverse basins seed chains. Round 2 freezes each chain's macro and
-# fits only the substructure. Round 3 prunes chains >10x worse than the best,
+# fits only the substructure: mode = 1 fits all substructures together in one
+# joint search; mode = 2 fits each substructure ALONE (macro + that one
+# component, the others removed), one solo run after another, then re-assembles
+# the solo bests into one combined model whose score is the chain's round-2
+# loss. Round 3 prunes chains >10x worse than the best,
 # then re-opens EVERY deflector/source parameter (fixed or {lo,hi} alike) in a
 # value*(1 +- perturb) box and polishes. Needs >=1 main-lens AND >=1
 # substructure component (use 'Nl'/'Ns' index suffixes to disambiguate);
-# algoN = 'DE' | 'BIPOP-CMA-ES' | 'jSO' (amoeba unsupported); AN/BN override
-# LOSS_COEF_A/B per round. Falls back to a normal run (with a warning) when a
-# precondition fails. See SPEC.md for the full semantics.
-#              activate algo1  A1  B1   algo2  A2  B2   algo3  perturb A3  B3
-fine_tuning = (True,   'DE',   4,  0,   'DE',  4,  1,   'DE',  0.01,   4,  1)
+# algoN = 'DE' | 'BIPOP-CMA-ES' | 'jSO' (amoeba unsupported). Each round's
+# cost function is its Loss_N block (Settings > Cost Function, "Apply as"
+# Loss_1 / Loss_2 / Loss_3); a round without one uses the file's Loss block.
+# Falls back to a normal run (with a warning) when a precondition fails (mode
+# 2 also needs each substructure-shared {lo,hi} variable confined to ONE
+# component). True/False = 1/0. See SPEC.md.
+#              mode   algo1  algo2  algo3  perturb
+fine_tuning = (1,     'DE',  'DE',  'DE',  0.01)
 fine_tuning_top_k = $int      # diverse round-1 basins kept as chains, e.g. 3
 fine_tuning_diversity = $float # min normalized L-inf distance between basins, e.g. 0.1
+#
+# Example round-1 (macro-only) cost function: no magnification term, plus the
+# |mu| headroom prior so the macro under-predicts and leaves the boost to the
+# substructure (mag_trend_raw = sum max(0, |mu_pred| - |mu_obs|)).
+######
+Loss_1 = 4 * chi2_pos + 1.0 * mag_trend_raw
+######
+#
+# Legacy forms are still accepted: the 11-tuple (mode, algo1, A1, B1, algo2,
+# A2, B2, algo3, perturb, A3, B3) whose AN/BN set LOSS_COEF_A/B for that round
+# (they only matter for the legacy formula / a Loss block that reads them),
+# and the 14-tuple with a per-round mag_trend_coef MTn after each round's B.
 """
 
 MCMC_GENERAL = """# MCMC sampling (emcee). The prior is ALWAYS the DE {lower, upper} bounds of
@@ -309,10 +366,12 @@ def template_tree(units=None) -> list:
     """Editor Template-panel tree. ``units`` may be a units dict, a unit-profile
     name, or None (engine defaults); template comments render in the active
     profile's units, and the observation snippet binds a non-default profile via
-    a ``UnitSetting`` line."""
+    a ``UnitSetting`` line. Algorithm snippets end with the active cost-function
+    preset as a ###### Loss block (V0.8)."""
     units, profile_name = _resolve_units(units)
     labels = _units.unit_labels(units)
     unitsetting = profile_name if not _units.is_default(units) else None
+    pt, ext = "point", "extend"
 
     def comp_nodes(category):
         return [{"name": DISPLAY_NAME.get(k, k), "key": k,
@@ -339,15 +398,15 @@ def template_tree(units=None) -> list:
         {"name": "Extend Source", "children": extend_nodes},
         {"name": "Algorithm parameters", "children": [
             {"name": "CPU-glafic", "children": [
-                {"name": "DE", "snippet": DE_CPU},
-                {"name": "DE-extend", "snippet": DE_EXTEND},
-                {"name": "BIPOP-CMA-ES", "snippet": CMAES_CPU},
-                {"name": "jSO", "snippet": JSO_CPU},
+                {"name": "DE", "snippet": _with_loss(DE_CPU, pt)},
+                {"name": "DE-extend", "snippet": _with_loss(DE_EXTEND, ext)},
+                {"name": "BIPOP-CMA-ES", "snippet": _with_loss(CMAES_CPU, pt)},
+                {"name": "jSO", "snippet": _with_loss(JSO_CPU, pt)},
             ]},
             {"name": "GPU-rhongomyniad", "children": [
-                {"name": "DE", "snippet": DE_GPU},
-                {"name": "BIPOP-CMA-ES", "snippet": CMAES_GPU},
-                {"name": "jSO", "snippet": JSO_GPU},
+                {"name": "DE", "snippet": _with_loss(DE_GPU, pt)},
+                {"name": "BIPOP-CMA-ES", "snippet": _with_loss(CMAES_GPU, pt)},
+                {"name": "jSO", "snippet": _with_loss(JSO_GPU, pt)},
             ]},
             {"name": "Fine-tuning (staged)", "snippet": FINE_TUNING},
         ]},

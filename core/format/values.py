@@ -105,6 +105,30 @@ class Expr:
         return self.code
 
 
+@dataclass(frozen=True)
+class CodeBlock:
+    """A ``######``-fenced Python block defining ``Loss`` / ``Loss_n`` (V0.8).
+
+    ``source`` is the block body verbatim (fence lines excluded, newline
+    terminated); ``name`` is the result variable the body assigns (``Loss``
+    for the run, ``Loss_1``..``Loss_3`` for a fine_tuning round); ``origin``
+    records where it came from — ``'file'`` (fenced block in the .dat) or
+    ``'preset:<name>'`` (the active preset from the cost-function registry,
+    injected by :func:`core.format.api.load_config` when the .dat has none).
+    Compiled and evaluated by :mod:`core.optimize.costfn`; the format layer
+    only carries the text.
+    """
+
+    source: str
+    name: str = "Loss"
+    origin: str = "file"
+    lineno: Optional[int] = None
+
+    def __str__(self) -> str:  # pragma: no cover - cosmetic
+        n = self.source.count("\n")
+        return f"<{self.name} block ({self.origin}), {n} line(s)>"
+
+
 # A component / source parameter (SharedBounds is a Bounds subclass).
 ParamValue = Union[Fixed, Bounds, Unfilled, Ref, Expr]
 
@@ -155,6 +179,9 @@ class ParsedFile:
     components: list[Component] = field(default_factory=list)
     # name -> resolved numeric value, for reference substitution within the file
     symbols: dict[str, float] = field(default_factory=dict)
+    # names actually READ during parsing (component params / expressions);
+    # merge() warns when one doubles as a reserved algorithm key
+    used_symbols: set = field(default_factory=set)
 
     def scalar(self, name: str) -> Any:
         for a in self.assignments:

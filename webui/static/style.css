@@ -290,3 +290,164 @@ button { font-family: inherit; color: inherit; cursor: pointer; }
   background: var(--bg4); font-size: 13px; }
 .modal-actions button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .modal-actions button.danger { background: var(--danger-bg); border-color: var(--red); color: var(--danger-fg); }
+
+/* ===================== Editor settings dialog ===================== */
+/* own backdrop, below the shared #modal (2000) so prompt2/confirm2 stack on top */
+#settings-modal { z-index: 1900; }
+.settings-dlg {
+  /* every size below is a drag handle away from changing: SettingsResize owns
+     these custom properties, the values here are only the factory defaults */
+  --set-nav-w: 300px; --set-mid-w: 600px; --set-side-w: 300px;
+  --set-w: 907px; --set-h: 640px; --set-hdr-h: 150px;
+  background: var(--bg3); border: 1px solid var(--border); border-radius: 8px;
+  box-shadow: 0 10px 40px var(--shadow2); position: relative;
+  width: var(--set-w); max-width: 96vw; height: var(--set-h); max-height: 94vh;
+  display: flex; flex-direction: column; overflow: hidden;
+}
+/* the two dialog edges: dragging them changes the overall window size */
+.set-grip { position: absolute; top: 0; bottom: 0; width: 6px; z-index: 3; cursor: ew-resize; }
+.set-grip-left { left: 0; }
+.set-grip-right { right: 0; }
+.set-grip:hover, .set-grip.dragging { background: var(--accent); opacity: .45; }
+/* the column splitters: dragging them moves width between neighbours only */
+.set-split { flex: 0 0 5px; position: relative; cursor: col-resize; background: var(--bg3); }
+.set-split::after {
+  content: ""; position: absolute; top: 0; bottom: 0; left: 2px; width: 1px;
+  background: var(--border);
+}
+.set-split:hover::after, .set-split.dragging::after {
+  left: 0; width: 5px; background: var(--accent); opacity: .55;
+}
+body.set-resizing-col, body.set-resizing-col * { cursor: col-resize !important; user-select: none; }
+body.set-resizing-row, body.set-resizing-row * { cursor: row-resize !important; user-select: none; }
+.settings-title {
+  display: flex; align-items: center; justify-content: space-between;
+  font-size: 15px; font-weight: 600; color: var(--fg);
+  padding: 12px 16px; border-bottom: 1px solid var(--border);
+}
+.settings-close {
+  background: transparent; border: none; color: var(--fg-dim);
+  font-size: 18px; line-height: 1; padding: 2px 8px; border-radius: 4px;
+}
+.settings-close:hover { background: var(--bg4); color: var(--fg); }
+
+.settings-body { flex: 1; min-height: 0; display: flex; align-items: stretch; overflow: hidden; }
+.set-nav {
+  flex: 0 0 var(--set-nav-w); min-width: 0;
+  background: var(--bg2); padding: 8px 0; overflow: auto;
+}
+.set-nav-item {
+  font-size: 13px; padding: 8px 14px; color: var(--fg-dim); cursor: pointer;
+  border-left: 2px solid transparent; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis;
+}
+.set-nav-item:hover { background: var(--bg4); color: var(--fg); }
+.set-nav-item.active { background: var(--sel-bg); color: var(--fg); border-left-color: var(--gold); }
+
+.set-content {
+  flex: 0 0 var(--set-mid-w); min-width: 0; min-height: 0;
+  overflow: auto; padding: 16px 18px; font-size: 13px; color: var(--fg);
+}
+.set-content .unit-field input { width: 100%; }
+.set-side {
+  flex: 0 0 var(--set-side-w); min-width: 0; min-height: 0;
+  background: var(--bg2); display: flex; flex-direction: column; overflow: hidden;
+}
+.set-side-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 6px 10px; font-size: 12px; color: var(--fg-dim);
+  background: var(--bg3); border-bottom: 1px solid var(--border);
+}
+
+.settings-actions {
+  display: flex; justify-content: space-between; gap: 8px;
+  padding: 12px 16px; background: var(--bg3); border-top: 1px solid var(--border);
+}
+.settings-actions .set-act-right { display: flex; gap: 8px; }
+.settings-actions button {
+  padding: 7px 16px; border-radius: 4px; border: 1px solid var(--border);
+  background: var(--bg4); font-size: 13px;
+}
+.settings-actions button:hover { background: var(--bg3); }
+.settings-actions button.primary {
+  background: var(--accent); border-color: var(--accent); color: var(--on-accent);
+}
+.settings-actions button.primary:hover { background: var(--accent2); }
+
+/* ---------- Cost Function page ---------- */
+#set-content-costfn { display: flex; flex-direction: column; overflow: hidden; }
+#set-content-costfn.hidden { display: none !important; }
+.cf-toprow { display: flex; gap: 14px; align-items: flex-end; flex-wrap: wrap;
+  flex: 0 0 auto; margin-bottom: 10px; }
+.cf-field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--fg-dim); }
+.cf-field input, .cf-field select {
+  padding: 7px 8px; background: var(--bg); color: var(--fg);
+  border: 1px solid var(--border); border-radius: 4px; font-size: 13px; min-width: 150px;
+}
+.cf-meta {
+  display: flex; align-items: center; gap: 6px; margin-left: auto;
+  padding-bottom: 7px; font-size: 12px; color: var(--fg-dim); min-width: 0;
+}
+.cf-meta-label { text-transform: uppercase; letter-spacing: .5px; font-size: 11px; }
+.cf-badge {
+  font-family: monospace; font-size: 11.5px; color: var(--gold);
+  background: var(--bg); border: 1px solid var(--border);
+  border-radius: 10px; padding: 2px 9px; white-space: nowrap;
+}
+.cf-file {
+  font-family: monospace; font-size: 11.5px; color: var(--fg-dim);
+  max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.cf-header {
+  flex: 0 0 var(--set-hdr-h); min-height: 0; position: relative; opacity: .85;
+  background: var(--bg); border: 1px solid var(--border);
+  border-radius: 4px; overflow: hidden;
+}
+.cf-editor {
+  flex: 1 1 auto; min-height: 0; position: relative;
+  background: var(--bg); border: 1px solid var(--border);
+  border-radius: 4px; overflow: hidden;
+}
+/* horizontal splitters; "hdr" trades height with the editor, "dlg" grows the window */
+.cf-hsplit { flex: 0 0 9px; position: relative; cursor: row-resize; }
+.cf-hsplit::after {
+  content: ""; position: absolute; left: 0; right: 0; top: 4px; height: 1px;
+  background: var(--border);
+}
+.cf-hsplit:hover::after, .cf-hsplit.dragging::after {
+  top: 2px; height: 5px; border-radius: 3px; background: var(--accent); opacity: .55;
+}
+.cf-header textarea, .cf-editor textarea {
+  width: 100%; height: 100%; border: none; resize: none; outline: none; padding: 8px;
+  background: var(--bg); color: var(--fg);
+  font-family: "Cascadia Code", Consolas, monospace; font-size: 13px;
+}
+.cf-header textarea { font-size: 12px; color: var(--fg-dim); }
+.cf-error {
+  flex: 0 0 auto; max-height: 64px; overflow: auto; margin-top: 6px;
+  font-family: monospace; font-size: 12px; white-space: pre-wrap; word-break: break-word;
+}
+.cf-error.ok { color: var(--green); }
+.cf-error.err { color: var(--red); }
+
+/* ---------- Cost Function preset list ---------- */
+.cf-preset-list { flex: 1; min-height: 0; overflow: auto; padding: 4px; }
+.cf-preset {
+  display: flex; align-items: center; gap: 6px; padding: 6px 8px;
+  border-radius: 4px; font-size: 13px; cursor: pointer;
+}
+.cf-preset:hover { background: var(--bg4); }
+.cf-preset.active { background: var(--sel-bg); }
+.cf-pname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cf-tag {
+  font-size: 10px; text-transform: uppercase; letter-spacing: .5px;
+  padding: 1px 6px; border-radius: 8px; border: 1px solid var(--border);
+  color: var(--fg-dim); white-space: nowrap;
+}
+.cf-tag.active-tag { color: var(--green); border-color: var(--green); }
+.cf-del {
+  background: transparent; border: none; color: var(--fg-dim);
+  font-size: 12px; line-height: 1; padding: 3px 5px; border-radius: 3px;
+}
+.cf-del:hover { background: var(--danger-bg); color: var(--danger-fg); }
+.cf-empty { padding: 10px; font-size: 12px; color: var(--fg-dim); }

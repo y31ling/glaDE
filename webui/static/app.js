@@ -179,6 +179,32 @@ const I18N = {
     "unit.fixed.time_delay": "Time delay",
     "unit.save_failed": "Save failed: {0}",
     "unit.name_required": "Please enter a profile name.",
+    // --- V0.8 settings dialog / cost function ---
+    "ed.settings": "Settings",
+    "set.title": "Settings",
+    "set.nav_unit": "Unit Setting",
+    "set.nav_costfn": "Cost Function",
+    "set.presets": "Presets",
+    "set.name": "Preset name",
+    "set.target": "Apply as",
+    "set.target_tip": "Loss is the default cost function; Loss_1 / Loss_2 / Loss_3 are used by fine_tuning round 1 / 2 / 3.",
+    "set.mode": "mode",
+    "set.nofile": "no file open",
+    "set.new": "New preset",
+    "set.restore": "Restore built-in presets",
+    "set.restore_confirm": "Restore the built-in cost-function presets? Built-ins with the same name are overwritten.",
+    "set.delete_confirm": "Delete preset {0}?",
+    "set.builtin": "built-in",
+    "set.active": "active",
+    "set.validate": "Validate",
+    "set.name_required": "preset name required",
+    "set.saved_nofile": "preset saved and activated; open a .dat to insert it",
+    "set.discard_confirm": "Discard unsaved changes in the editor?",
+    "set.ok_value": "OK: Loss = {0}",
+    "set.grip_hdr": "Drag to resize the variable list \u00b7 double-click to restore the default size",
+    "set.grip_dlg": "Drag to resize the editor and the dialog \u00b7 double-click to restore",
+    "set.grip_col": "Drag to resize this column \u00b7 double-click to restore the default size",
+    "set.grip_edge": "Drag to resize the dialog \u00b7 double-click to restore the default size",
   },
   zh: {
     "nav.findimage": "找像",
@@ -304,6 +330,32 @@ const I18N = {
     "unit.fixed.time_delay": "时间延迟",
     "unit.save_failed": "保存失败: {0}",
     "unit.name_required": "请输入配置名称。",
+    // --- V0.8 设置对话框 / 损失函数 ---
+    "ed.settings": "设置",
+    "set.title": "设置",
+    "set.nav_unit": "单位设置",
+    "set.nav_costfn": "损失函数",
+    "set.presets": "预设",
+    "set.name": "预设名",
+    "set.target": "写入变量",
+    "set.target_tip": "Loss 为默认损失函数;Loss_1 / Loss_2 / Loss_3 分别用于 fine_tuning 第 1 / 2 / 3 轮。",
+    "set.mode": "模式",
+    "set.nofile": "未打开文件",
+    "set.new": "新建预设",
+    "set.restore": "恢复内置预设",
+    "set.restore_confirm": "恢复内置的损失函数预设?同名的内置预设将被覆盖。",
+    "set.delete_confirm": "删除预设 {0}？",
+    "set.builtin": "内置",
+    "set.active": "当前",
+    "set.validate": "校验",
+    "set.name_required": "请填写预设名。",
+    "set.saved_nofile": "预设已保存并启用;打开一个 .dat 文件后即可写入。",
+    "set.discard_confirm": "放弃编辑器中未保存的修改？",
+    "set.ok_value": "OK: Loss = {0}",
+    "set.grip_hdr": "拖动调整变量清单高度（窗口高度不变） \u00b7 双击恢复默认尺寸",
+    "set.grip_dlg": "拖动同时调整编辑器与窗口的高度 \u00b7 双击恢复默认尺寸",
+    "set.grip_col": "拖动在相邻两栏之间分配宽度（窗口宽度不变） \u00b7 双击恢复默认尺寸",
+    "set.grip_edge": "拖动调整整个窗口的宽度 \u00b7 双击恢复默认尺寸",
   },
 };
 let LANG = localStorage.getItem("glade_lang") || "en";
@@ -318,6 +370,7 @@ function applyLang() {
   $("#btn-lang").textContent = LANG === "zh" ? "中文" : "EN";
   // refresh dynamic texts
   FindImage.refreshTexts && FindImage.refreshTexts();
+  Settings.refreshTexts && Settings.refreshTexts();
   const empty = $(".editor-empty"); if (empty) empty.textContent = t("ed.empty_hint");
 }
 
@@ -342,6 +395,20 @@ async function api(path, opts) {
 const apiJSON = (path, obj) =>
   api(path, { method: "POST", headers: { "Content-Type": "application/json" },
               body: JSON.stringify(obj) });
+// POST that never throws on a 4xx: the caller needs the error body (e.g. {error, line})
+async function apiJSONFull(path, obj) {
+  const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" },
+                                body: JSON.stringify(obj) });
+  const ct = r.headers.get("content-type") || "";
+  let json = null;
+  try { json = ct.includes("json") ? await r.json() : { error: await r.text() }; }
+  catch (e) { json = null; }
+  return { status: r.status, json: json || {} };
+}
+// escape a server-provided string before it goes through innerHTML
+const esc = (v) => String(v == null ? "" : v)
+  .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+  .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 
 // -------- modal + context menu helpers --------
 function modal({ title, bodyHTML, actions }) {
@@ -651,6 +718,11 @@ const FindImage = {
     if (st.triptych) figs.push([t("fi.fig_result"), st.triptych]);
     if (st.mcmc && st.mcmc.corner) figs.push([t("fi.fig_corner"), st.mcmc.corner]);
     if (st.mcmc && st.mcmc.trace) figs.push([t("fi.fig_trace"), st.mcmc.trace]);
+    if (st.fine_tuning && Array.isArray(st.fine_tuning.stages)) {
+      st.fine_tuning.stages.forEach((s) => {
+        if (s.triptych && s.dir) figs.push([s.dir, `${s.dir}/${s.triptych}`]);
+      });
+    }
     if (!figs.length) { area.classList.add("hidden"); return; }
     figs.forEach(([label, fname]) => {
       const fig = document.createElement("figure"); fig.className = "result-fig";
@@ -669,7 +741,7 @@ const Editor = {
 
   init() {
     $$(".icon-btn[data-panel]").forEach((b) => b.onclick = () => this.setPanel(b.dataset.panel));
-    $("#icon-unit").onclick = () => UnitSetting.open();
+    $("#icon-settings").onclick = () => Settings.open("unit");
     $("#exp-refresh").onclick = () => this.loadTree();
     $("#exp-new-file").onclick = () => this.newEntry("file", "");
     $("#exp-new-folder").onclick = () => this.newEntry("folder", "");
@@ -717,14 +789,31 @@ const Editor = {
     this.useMonaco = true;
     monaco.languages.register({ id: "glade" });
     monaco.languages.setMonarchTokensProvider("glade", {
-      tokenizer: { root: [
-        [/#.*$/, "comment"],
-        [/\$(float|int|str)(\{[^}]*\})?/, "keyword"],
-        [/'[^']*'/, "string"], [/"[^"]*"/, "string"],
-        [/\{[^}]*\}/, "number.hex"],
-        [/[-+]?\d[\d.eE+-]*/, "number"],
-        [/[A-Za-z_]\w*/, "identifier"],
-      ] } });
+      tokenizer: {
+        root: [
+          // a ###### … ###### fence carries a Python cost function -> embedded python
+          [/^[ \t]*#{6,}[ \t]*$/, { token: "comment.fence", next: "@lossFence" }],
+          [/#.*$/, "comment"],
+          [/\$(float|int|str)(\{[^}]*\})?/, "keyword"],
+          [/'[^']*'/, "string"], [/"[^"]*"/, "string"],
+          [/\{[^}]*\}/, "number.hex"],
+          [/[-+]?\d[\d.eE+-]*/, "number"],
+          [/[A-Za-z_]\w*/, "identifier"],
+        ],
+        lossFence: [
+          [/^[ \t]*#{6,}[ \t]*$/, { token: "comment.fence", next: "@pop" }],
+          [/^(Loss(?:_[123])?)(\s*)(=)/,
+            ["keyword", "white",
+             { token: "delimiter", next: "@lossPy", nextEmbedded: "python" }]],
+          [/#.*$/, "comment"],
+          [/./, "identifier"],
+        ],
+        // Monarch requires the embedded state to carry a nextEmbedded:"@pop" rule
+        lossPy: [
+          [/^[ \t]*#{6,}[ \t]*$/, { token: "@rematch", next: "@pop", nextEmbedded: "@pop" }],
+        ],
+      },
+    });
     monaco.editor.defineTheme("glade-dark", { base: "vs-dark", inherit: true, rules: [
       { token: "keyword", foreground: "d7ba7d", fontStyle: "bold" },
       { token: "number.hex", foreground: "4ec9b0" } ], colors: {} });
@@ -1065,14 +1154,25 @@ const UNITS_FALLBACK = {
 const UNIT_CAT_ORDER = ["obs_pos", "mass", "comp_pos", "src_pos"];
 
 const UnitSetting = {
-  data: null,
-  async open() {
+  data: null, _host: null,
+  // kept as a thin alias: anything that still calls UnitSetting.open() lands
+  // on the unit page of the Settings dialog
+  open() { return Settings.open("unit"); },
+  // render the unit page into `container` (called by Settings)
+  async mount(container) {
+    this._host = container || $("#set-content-unit");
     // fetch the unit universe; fall back to the contract-shaped default
     try { this.data = await api("/api/units"); }
     catch (e) { this.data = UNITS_FALLBACK; }
     if (!this.data || !this.data.categories) this.data = UNITS_FALLBACK;
     const active = localStorage.getItem(UNITS_PROFILE_KEY) || "default";
     this._render(active);
+  },
+  // re-render in the new language without refetching (language toggle)
+  refreshTexts() {
+    if (!this.data || !this._host) return;
+    const sel = $("#u-profile", this._host);
+    this._render(sel ? sel.value : (localStorage.getItem(UNITS_PROFILE_KEY) || "default"));
   },
   _profileUnits(name) {
     // units map for a named profile ('default' -> {} = each category's default)
@@ -1092,27 +1192,27 @@ const UnitSetting = {
     const cur = this._profileUnits(profileName);
     const names = ["default", ...((this.data.profiles || []).map((p) => p.name))];
     const profOpts = names.map((n) =>
-      `<option value="${n}"${n === profileName ? " selected" : ""}>${n}</option>`).join("");
+      `<option value="${esc(n)}"${n === profileName ? " selected" : ""}>${esc(n)}</option>`).join("");
     // adjustable category rows
     const catRows = this._catOrder().map((k) => {
       const c = cats[k];
       const chosen = cur[k] || c.default;
       const opts = (c.options || [c.default]).map((o) =>
-        `<option value="${o.replace(/"/g, "&quot;")}"${o === chosen ? " selected" : ""}>${o}</option>`).join("");
+        `<option value="${esc(o)}"${o === chosen ? " selected" : ""}>${esc(o)}</option>`).join("");
       return `<tr><td class="ut-label">${t("unit.cat." + k)}</td>` +
-        `<td><select class="ut-select" data-cat="${k}">${opts}</select></td></tr>`;
+        `<td><select class="ut-select" data-cat="${esc(k)}">${opts}</select></td></tr>`;
     }).join("");
     // fixed (read-only) rows
     const fixedRows = Object.entries(fixed).map(([k, v]) =>
       `<tr class="ut-fixed"><td class="ut-label">${t("unit.fixed." + k)}</td>` +
-      `<td><span class="ut-fixedval">${v}</span></td></tr>`).join("");
+      `<td><span class="ut-fixedval">${esc(v)}</span></td></tr>`).join("");
 
     const body =
       `<div class="unit-toprow">` +
         `<label class="unit-field"><span>${t("unit.profile")}</span>` +
           `<select id="u-profile">${profOpts}</select></label>` +
         `<label class="unit-field"><span>${t("unit.save_as")}</span>` +
-          `<input id="u-name" value="${profileName === "default" ? "" : profileName}" placeholder="${t("unit.new_profile")}" /></label>` +
+          `<input id="u-name" value="${profileName === "default" ? "" : esc(profileName)}" placeholder="${esc(t("unit.new_profile"))}" /></label>` +
       `</div>` +
       `<table class="unit-table"><thead><tr>` +
         `<th>${t("unit.col_category")}</th><th>${t("unit.col_unit")}</th></tr></thead>` +
@@ -1121,44 +1221,639 @@ const UnitSetting = {
       `<table class="unit-table unit-table-fixed"><tbody>${fixedRows}</tbody></table>` +
       `<div class="unit-custom-note">${t("unit.custom_note")}</div>`;
 
-    const back = $("#modal");
-    $("#modal-title").textContent = t("unit.title");
-    $("#modal-body").innerHTML = body;
-    const ad = $("#modal-actions");
-    ad.className = "modal-actions unit-actions";
-    ad.innerHTML = "";
-    const cancel = document.createElement("button");
-    cancel.textContent = t("common.cancel");
-    cancel.onclick = () => this._close();
-    const save = document.createElement("button");
-    save.textContent = t("common.save"); save.className = "primary";
-    save.onclick = () => this._save();
-    ad.appendChild(cancel); ad.appendChild(save);
-    back.classList.remove("hidden");
-
+    const host = this._host || $("#set-content-unit");
+    host.innerHTML = body;
     // switching the profile selector reloads that profile's values + name
-    $("#u-profile").onchange = (e) => this._render(e.target.value);
+    $("#u-profile", host).onchange = (e) => this._render(e.target.value);
   },
-  _close() {
-    $("#modal").classList.add("hidden");
-    $("#modal-actions").className = "modal-actions";   // restore shared class
-  },
-  async _save() {
-    let name = ($("#u-name").value || "").trim() || $("#u-profile").value || "default";
+  // POST the profile, remember it, refresh the templates. -> Promise<boolean>
+  async save() {
+    const host = this._host || $("#set-content-unit");
+    const nameInput = $("#u-name", host), profSel = $("#u-profile", host);
+    if (!nameInput || !profSel) return true;            // nothing rendered yet
+    const name = (nameInput.value || "").trim() || profSel.value || "default";
     const units = {};
-    $$("#modal-body .ut-select").forEach((s) => { units[s.dataset.cat] = s.value; });
+    $$(".ut-select", host).forEach((sel) => { units[sel.dataset.cat] = sel.value; });
     if (name !== "default") {
       try { await apiJSON("/api/units/save", { name, units }); }
-      catch (e) { alert(fmt(t("unit.save_failed"), e.message)); return; }
+      catch (e) { alert(fmt(t("unit.save_failed"), e.message)); return false; }
       // reflect the saved profile locally so a reopen shows it
       const list = (this.data.profiles = this.data.profiles || []);
       const ex = list.find((p) => p.name === name);
       if (ex) ex.units = units; else list.push({ name, units });
     }
     localStorage.setItem(UNITS_PROFILE_KEY, name);
-    this._close();
     // re-fetch templates so snippet comments switch to the chosen units
     try { await Editor.loadTemplates(); } catch (e) { /* editor may not be mounted */ }
+    return true;
+  },
+};
+
+// ===================== Cost function (Settings page 2) =====================
+const COSTFN_TARGETS = ["Loss", "Loss_1", "Loss_2", "Loss_3"];
+const COSTFN_FENCE_RE = /^[ \t]*#{6,}[ \t]*$/;
+const COSTFN_TARGET_RE = /^(Loss(?:_[123])?)\s*=/;
+const COSTFN_BLANK = {
+  point: "Loss = chi2_pos + chi2_mag\n",
+  extend: "Loss = pos + flux + td + pixel + prior_pt + prior_ext + prior_lens + penalty\n",
+};
+// completion items are read live by the single provider registered below
+let CF_VARS = [];
+let CF_COMPLETION_REGISTERED = false;
+function cfRegisterCompletion() {
+  if (CF_COMPLETION_REGISTERED || !window.monaco) return;
+  CF_COMPLETION_REGISTERED = true;
+  monaco.languages.registerCompletionItemProvider("python", {
+    provideCompletionItems(model, position) {
+      const word = model.getWordUntilPosition(position);
+      const range = {
+        startLineNumber: position.lineNumber, endLineNumber: position.lineNumber,
+        startColumn: word.startColumn, endColumn: word.endColumn,
+      };
+      return {
+        suggestions: (CF_VARS || []).map((v) => ({
+          label: v.name,
+          kind: monaco.languages.CompletionItemKind.Variable,
+          insertText: v.name,
+          detail: v.doc || "",
+          documentation: v.doc || "",
+          range,
+        })),
+      };
+    },
+  });
+}
+
+const CostFn = {
+  mode: "point", nImg: 0, header: "",
+  presets: [], active: { point: null, extend: null },
+  targets: COSTFN_TARGETS.slice(), fileBlocks: {}, target: "Loss",
+  loaded: "",                                   // last text loaded/saved (dirty check)
+  mono: false, hdrEd: null, bodyEd: null, hdrTa: null, bodyTa: null,
+  _wired: false,
+
+  // ---------- lifecycle ----------
+  async show() {
+    this._wire();
+    await this._ensureEditors();
+    this._layout();
+    await this.load();
+  },
+  _wire() {
+    if (this._wired) return;
+    this._wired = true;
+    $("#cf-target").onchange = (e) => { this.target = e.target.value; this.clearError(); this.applyTarget(); };
+    $("#cf-new").onclick = () => this.newPreset();
+    $("#cf-restore").onclick = () => this.restore();
+  },
+  async _ensureEditors() {
+    if (this.hdrEd || this.hdrTa) return;        // created once, kept for the page lifetime
+    const useM = await Editor.ensureMonaco();
+    const hHost = $("#cf-header"), bHost = $("#cf-editor");
+    if (useM && window.monaco) {
+      this.mono = true;
+      this.hdrEd = monaco.editor.create(hHost, {
+        value: "", language: "python", theme: Editor._monacoTheme(),
+        readOnly: true, readOnlyMessage: { value: "" },
+        lineNumbers: "off", minimap: { enabled: false }, scrollBeyondLastLine: false,
+        fontSize: 12, renderLineHighlight: "none", folding: false, wordWrap: "on",
+        fixedOverflowWidgets: true, automaticLayout: true,
+      });
+      this.bodyEd = monaco.editor.create(bHost, {
+        value: "", language: "python", theme: Editor._monacoTheme(),
+        fontSize: 13, minimap: { enabled: false }, scrollBeyondLastLine: false,
+        fixedOverflowWidgets: true, automaticLayout: true,
+        tabSize: 4, insertSpaces: true,
+      });
+      cfRegisterCompletion();
+    } else {
+      this.mono = false;
+      const h = document.createElement("textarea");
+      h.readOnly = true; h.spellcheck = false; hHost.appendChild(h); this.hdrTa = h;
+      const b = document.createElement("textarea");
+      b.spellcheck = false; bHost.appendChild(b); this.bodyTa = b;
+    }
+  },
+  _layout() {
+    if (this.hdrEd) this.hdrEd.layout();
+    if (this.bodyEd) this.bodyEd.layout();
+  },
+
+  // ---------- text accessors (work on plain text in both modes) ----------
+  getBody() {
+    if (this.mono) return this.bodyEd ? this.bodyEd.getValue() : "";
+    return this.bodyTa ? this.bodyTa.value : "";
+  },
+  setBody(text) {
+    const txt = text == null ? "" : String(text);
+    if (this.mono && this.bodyEd) this.bodyEd.setValue(txt);
+    else if (this.bodyTa) this.bodyTa.value = txt;
+    this.loaded = txt;
+    this._clearMarkers();
+  },
+  setHeader(text) {
+    const txt = text == null ? "" : String(text);
+    if (this.mono && this.hdrEd) this.hdrEd.setValue(txt);
+    else if (this.hdrTa) this.hdrTa.value = txt;
+  },
+
+  // ---------- server ----------
+  _query() {
+    const path = Editor.active || "";
+    const parts = [];
+    // the server infers the mode from the file, so `mode` is only sent without one
+    if (!path) parts.push("mode=point");
+    parts.push("path=" + encodeURIComponent(path));
+    parts.push("lang=" + encodeURIComponent(LANG));
+    return "/api/costfn?" + parts.join("&");
+  },
+  async load() {
+    let d;
+    try { d = await api(this._query()); }
+    catch (e) { this.showError(e.message); return; }
+    this._absorbAll(d);
+    this.setHeader(this.header);
+    this._renderTargets();
+    this._renderMeta();
+    this.renderPresets();
+    this.applyTarget();
+  },
+  _absorbAll(d) {
+    if (!d) return;
+    this.mode = d.mode === "extend" ? "extend" : "point";
+    this.nImg = +d.n_img || 0;
+    this.header = d.header || "";
+    this.presets = Array.isArray(d.presets) ? d.presets : [];
+    this.active = d.active || { point: null, extend: null };
+    this.targets = (Array.isArray(d.targets) && d.targets.length) ? d.targets : COSTFN_TARGETS.slice();
+    this.fileBlocks = d.file_blocks || {};
+    CF_VARS = Array.isArray(d.variables) ? d.variables : [];
+  },
+  // presets/active coming back from save/delete/restore
+  _absorb(r) {
+    if (!r) return;
+    if (Array.isArray(r.presets)) this.presets = r.presets;
+    if (r.active) this.active = r.active;
+    this.renderPresets();
+  },
+
+  // ---------- rendering ----------
+  _renderTargets() {
+    const sel = $("#cf-target");
+    const cur = this.targets.indexOf(this.target) >= 0 ? this.target : this.targets[0];
+    this.target = cur;
+    sel.innerHTML = this.targets.map((x) =>
+      `<option value="${esc(x)}"${x === cur ? " selected" : ""}>${esc(x)}</option>`).join("");
+    sel.title = t("set.target_tip");
+  },
+  _renderMeta() {
+    $("#cf-mode").textContent = this.mode;
+    $("#cf-nimg").textContent = "n_img " + this.nImg;
+    const f = $("#cf-file");
+    f.textContent = Editor.active || t("set.nofile");
+    f.title = f.textContent;
+    $("#cf-target").title = t("set.target_tip");
+  },
+  renderPresets() {
+    const host = $("#cf-preset-list");
+    if (!host) return;
+    const act = this.active ? this.active[this.mode] : null;
+    const rows = this.presets.filter((p) => p && p.mode === this.mode);
+    if (!rows.length) {
+      host.innerHTML = `<div class="cf-empty">—</div>`;
+      return;
+    }
+    host.innerHTML = rows.map((p, i) => {
+      const tags =
+        (p.builtin ? `<span class="cf-tag">${esc(t("set.builtin"))}</span>` : "") +
+        (p.name === act ? `<span class="cf-tag active-tag">● ${esc(t("set.active"))}</span>` : "");
+      return `<div class="cf-preset${p.name === act ? " active" : ""}" data-i="${i}" ` +
+        `title="${esc(p.description || p.name)}">` +
+        `<span class="cf-pname">${esc(p.name)}</span>${tags}` +
+        `<button class="cf-del" data-i="${i}" title="${esc(t("common.delete"))}">🗑</button></div>`;
+    }).join("");
+    $$(".cf-preset", host).forEach((el) => {
+      el.onclick = (ev) => {
+        if (ev.target && ev.target.classList.contains("cf-del")) return;
+        this.loadPreset(rows[+el.dataset.i]);
+      };
+    });
+    $$(".cf-del", host).forEach((b) => {
+      b.onclick = (ev) => { ev.stopPropagation(); this.del(rows[+b.dataset.i]); };
+    });
+  },
+  // language toggle: refetch the (localised) header, redraw the chrome
+  async refreshTexts() {
+    this._renderMeta();
+    this.renderPresets();
+    if (!this.hdrEd && !this.hdrTa) return;
+    try {
+      const d = await api(this._query());
+      if (d) {
+        this.header = d.header || this.header;
+        if (Array.isArray(d.variables)) CF_VARS = d.variables;
+        this.setHeader(this.header);
+      }
+    } catch (e) { /* keep the previous header */ }
+  },
+
+  // ---------- preset actions ----------
+  _blank() { return COSTFN_BLANK[this.mode] || COSTFN_BLANK.point; },
+  applyTarget() {
+    const fb = this.fileBlocks ? this.fileBlocks[this.target] : null;
+    if (fb && typeof fb.code === "string") {
+      // the open .dat already carries a block for this target -> show that
+      $("#cf-name").value = "";
+      this.setBody(fb.code);
+    } else {
+      const act = this.active ? this.active[this.mode] : null;
+      const p = this.presets.find((x) => x && x.mode === this.mode && x.name === act);
+      $("#cf-name").value = p ? p.name : "";
+      this.setBody(p ? (p.code || "") : this._blank());
+    }
+    this.renderPresets();
+  },
+  async loadPreset(p) {
+    if (!p) return;
+    if (this.getBody() !== this.loaded) {
+      const ok = await confirm2(t("set.title"), esc(t("set.discard_confirm")));
+      if (!ok) return;
+    }
+    $("#cf-name").value = p.name || "";
+    this.setBody(p.code || "");
+    this.clearError();
+    this.renderPresets();
+  },
+  newPreset() {
+    $("#cf-name").value = "";
+    this.setBody(this._blank());
+    this.clearError();
+    this.renderPresets();
+  },
+  async del(p) {
+    if (!p) return;
+    const ok = await confirm2(t("common.delete"),
+      fmt(t("set.delete_confirm"), "<b>" + esc(p.name) + "</b>"), true);
+    if (!ok) return;
+    try { this._absorb(await apiJSON("/api/costfn/delete", { name: p.name })); }
+    catch (e) { this.showError(e.message); }
+  },
+  async restore() {
+    const ok = await confirm2(t("set.restore"), esc(t("set.restore_confirm")));
+    if (!ok) return;
+    try { this._absorb(await apiJSON("/api/costfn/restore", {})); }
+    catch (e) { this.showError(e.message); }
+  },
+
+  // ---------- validate / save ----------
+  async validate() {
+    this.clearError();
+    let r;
+    try {
+      r = await apiJSONFull("/api/costfn/validate",
+        { code: this.getBody(), mode: this.mode, n_img: this.nImg, path: Editor.active || "" });
+    } catch (e) { this.showError(e.message); return; }
+    const j = r.json || {};
+    if (r.status >= 200 && r.status < 300 && j.ok) this.showOk(fmt(t("set.ok_value"), String(j.value)));
+    else this.showError(j.error || ("HTTP " + r.status), j.line);
+  },
+  async save() {
+    const name = ($("#cf-name").value || "").trim();
+    if (!name) { this.showError(t("set.name_required")); return; }
+    const code = this.getBody();
+    let r;
+    try {
+      r = await apiJSONFull("/api/costfn/save",
+        { name, code, mode: this.mode, activate: true, target: this.target, path: Editor.active || "" });
+    } catch (e) { this.showError(e.message); return; }
+    const j = r.json || {};
+    if (r.status < 200 || r.status >= 300 || !j.ok) {
+      this.showError(j.error || ("HTTP " + r.status), j.line);
+      return;
+    }
+    this._absorb(j);
+    this.loaded = code;
+    if (!Editor.active) { this.showOk(t("set.saved_nofile")); return; }
+    this.insertBlock(j.block || "");
+    Settings.close();
+  },
+
+  // ---------- fenced-block insertion into the open .dat ----------
+  // returns {start, end} 0-based line indices of the fences, or null
+  _findBlock(lines, target) {
+    for (let i = 0; i < lines.length; i++) {
+      if (!COSTFN_FENCE_RE.test(lines[i])) continue;
+      let j = i + 1, tgt = null;
+      for (; j < lines.length; j++) {
+        if (COSTFN_FENCE_RE.test(lines[j])) break;
+        if (tgt === null) { const m = lines[j].match(COSTFN_TARGET_RE); if (m) tgt = m[1]; }
+      }
+      if (j >= lines.length) return null;          // unterminated fence -> ignore
+      if (tgt === target) return { start: i, end: j };
+      i = j;                                       // continue after the closing fence
+    }
+    return null;
+  },
+  insertBlock(block) {
+    if (!Editor.active || !block) return false;
+    const text = Editor.getValue();
+    const lines = text.split(/\r?\n/);
+    const hit = this._findBlock(lines, this.target);
+    const model = Editor.useMonaco ? Editor.mModels[Editor.active] : null;
+    if (model && Editor.mInst) {
+      let range, txt;
+      if (hit) {
+        const endLine = hit.end + 1;               // 1-based closing fence line
+        if (endLine < model.getLineCount()) {
+          range = { startLineNumber: hit.start + 1, startColumn: 1,
+                    endLineNumber: endLine + 1, endColumn: 1 };
+          txt = block;                             // block already ends with "\n"
+        } else {
+          range = { startLineNumber: hit.start + 1, startColumn: 1,
+                    endLineNumber: endLine, endColumn: model.getLineMaxColumn(endLine) };
+          txt = block.replace(/\n$/, "");
+        }
+      } else {
+        const full = model.getFullModelRange();
+        range = { startLineNumber: full.endLineNumber, startColumn: full.endColumn,
+                  endLineNumber: full.endLineNumber, endColumn: full.endColumn };
+        txt = (text.length ? (text.endsWith("\n") ? "\n" : "\n\n") : "") + block;
+      }
+      // executeEdits keeps undo history and fires the tab's dirty listener
+      Editor.mInst.executeEdits("costfn", [{ range, text: txt, forceMoveMarkers: true }]);
+    } else if (Editor.ta) {
+      let out;
+      if (hit) {
+        const rep = block.replace(/\n$/, "").split("\n");
+        lines.splice(hit.start, hit.end - hit.start + 1, ...rep);
+        out = lines.join("\n");
+      } else {
+        out = text + (text.length ? (text.endsWith("\n") ? "\n" : "\n\n") : "") + block;
+      }
+      Editor.ta.value = out;
+      const tab = Editor._tab(Editor.active);
+      if (tab) { tab.content = out; tab.dirty = true; }
+      Editor.renderTabs(); Editor._updateFooter();
+    }
+    return true;
+  },
+
+  // ---------- error line + markers ----------
+  showOk(msg) {
+    const el = $("#cf-error");
+    el.textContent = String(msg == null ? "" : msg);
+    el.classList.remove("hidden", "err"); el.classList.add("ok");
+    this._clearMarkers();
+  },
+  showError(msg, line) {
+    const el = $("#cf-error");
+    el.textContent = String(msg == null ? "" : msg);
+    el.classList.remove("hidden", "ok"); el.classList.add("err");
+    this._marker(msg, line);
+  },
+  clearError() {
+    const el = $("#cf-error");
+    el.textContent = ""; el.classList.remove("ok", "err"); el.classList.add("hidden");
+    this._clearMarkers();
+  },
+  _model() { return (this.mono && this.bodyEd) ? this.bodyEd.getModel() : null; },
+  _marker(msg, line) {
+    const m = this._model();
+    if (!m || !window.monaco) return;
+    if (!line || line < 1) { monaco.editor.setModelMarkers(m, "costfn", []); return; }
+    const ln = Math.max(1, Math.min(line, m.getLineCount()));
+    monaco.editor.setModelMarkers(m, "costfn", [{
+      severity: monaco.MarkerSeverity.Error,
+      message: String(msg == null ? "" : msg),
+      startLineNumber: ln, startColumn: 1,
+      endLineNumber: ln, endColumn: m.getLineMaxColumn(ln),
+    }]);
+  },
+  _clearMarkers() {
+    const m = this._model();
+    if (m && window.monaco) monaco.editor.setModelMarkers(m, "costfn", []);
+  },
+};
+
+// ===================== Settings dialog geometry =====================
+// Every pane of the dialog is drag-resizable and the sizes survive a reload:
+//   * a column splitter moves width between its two neighbours only, so the
+//     dialog itself keeps its size;
+//   * the two dialog edges resize the dialog.  It stays centred, so a delta of
+//     dx has to widen it by 2*dx for the dragged edge to track the cursor;
+//   * the splitter under the code editor grows the editor and, with it, the
+//     dialog height (the editor is the flex:1 pane, so it absorbs the change).
+// Double-clicking any handle restores the factory sizes.
+const SettingsResize = {
+  KEY: "glade_set_dims",
+  DEF: { nav: 300, mid: 600, side: 300, h: 640, hdr: 150 },
+  MIN: { nav: 140, mid: 320, side: 150, h: 400, hdr: 40 },
+  SPLIT: 5,            // .set-split flex-basis  |  keep in sync with style.css
+  BORDER: 2,           // .settings-dlg left + right border (box-sizing: border-box)
+  d: null, _wired: false,
+
+  dims() {
+    if (this.d) return this.d;
+    const d = Object.assign({}, this.DEF);
+    d.h = Math.min(d.h, Math.round(innerHeight * 0.88));
+    try {
+      const raw = JSON.parse(localStorage.getItem(this.KEY) || "null");
+      if (raw && typeof raw === "object") {
+        for (const k of Object.keys(this.DEF))
+          if (Number.isFinite(raw[k])) d[k] = raw[k];
+      }
+    } catch (e) { /* corrupt entry: keep the factory sizes */ }
+    this.d = d;
+    return d;
+  },
+  _store() { try { localStorage.setItem(this.KEY, JSON.stringify(this.d)); } catch (e) {} },
+  reset() {
+    this.d = null;
+    try { localStorage.removeItem(this.KEY); } catch (e) {}
+    this.apply();
+  },
+
+  _wide() { return Settings.page === "costfn"; },
+  // width the dialog spends on things that are not a column
+  _chrome() { return this.BORDER + this.SPLIT + (this._wide() ? this.SPLIT : 0); },
+  _maxW() { return Math.max(420, innerWidth * 0.96) - this._chrome(); },
+  // how wide one column may get before the dialog no longer fits the viewport
+  _maxCol(key) {
+    const d = this.d, wide = this._wide();
+    const others = (key === "nav" ? 0 : d.nav) + (key === "mid" ? 0 : d.mid)
+                 + (wide && key !== "side" ? d.side : 0);
+    return Math.max(this.MIN[key], this._maxW() - others);
+  },
+
+  _clamp() {
+    const d = this.d, m = this.MIN, wide = this._wide();
+    for (const k of ["nav", "mid", "side", "hdr"]) d[k] = Math.max(m[k], d[k]);
+    let over = d.nav + d.mid + (wide ? d.side : 0) - this._maxW();
+    for (const k of ["mid", "side", "nav"]) {          // give the middle back first
+      if (over <= 0) break;
+      if (k === "side" && !wide) continue;
+      const give = Math.min(over, d[k] - m[k]);
+      d[k] -= give; over -= give;
+    }
+    d.h = Math.max(m.h, Math.min(d.h, innerHeight * 0.94));
+    d.hdr = Math.min(d.hdr, Math.max(m.hdr, d.h - 330));   // never squeeze the editor out
+  },
+
+  apply() {
+    const dlg = $(".settings-dlg");
+    if (!dlg) return;
+    const d = this.dims();
+    this._clamp();
+    const w = d.nav + d.mid + (this._wide() ? d.side : 0) + this._chrome();
+    dlg.style.setProperty("--set-nav-w", d.nav + "px");
+    dlg.style.setProperty("--set-mid-w", d.mid + "px");
+    dlg.style.setProperty("--set-side-w", d.side + "px");
+    dlg.style.setProperty("--set-hdr-h", d.hdr + "px");
+    dlg.style.setProperty("--set-w", Math.round(w) + "px");
+    dlg.style.setProperty("--set-h", Math.round(d.h) + "px");
+    if (Settings.page === "costfn") CostFn._layout();
+  },
+
+  _drag(e, axis, onMove, sign = 1) {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const el = e.currentTarget;
+    const start = axis === "x" ? e.clientX : e.clientY;
+    const snap = Object.assign({}, this.dims());
+    const cls = axis === "x" ? "set-resizing-col" : "set-resizing-row";
+    el.classList.add("dragging");
+    document.body.classList.add(cls);
+    const move = (ev) => {
+      onMove(sign * ((axis === "x" ? ev.clientX : ev.clientY) - start), snap);
+      this.apply();
+    };
+    const up = () => {
+      document.removeEventListener("mousemove", move);
+      document.removeEventListener("mouseup", up);
+      el.classList.remove("dragging");
+      document.body.classList.remove(cls);
+      this._store();
+    };
+    document.addEventListener("mousemove", move);
+    document.addEventListener("mouseup", up);
+  },
+
+  wire() {
+    if (this._wired) return;
+    this._wired = true;
+    const MIN = this.MIN;
+    // a splitter: width leaves one column and enters the other, total unchanged
+    const swap = (grow, shrink) => (dx, s) => {
+      const k = Math.min(Math.max(dx, MIN[grow] - s[grow]), s[shrink] - MIN[shrink]);
+      this.d[grow] = s[grow] + k;
+      this.d[shrink] = s[shrink] - k;
+    };
+    $("#set-split-nav").onmousedown = (e) => this._drag(e, "x", swap("nav", "mid"));
+    $("#set-split-side").onmousedown = (e) => this._drag(e, "x", swap("mid", "side"));
+    // a dialog edge: the whole dialog grows, so stop at the viewport instead of
+    // letting _clamp() take the difference out of a column the user is not dragging
+    const edge = (pick) => (dx, s) => {
+      const k = pick();
+      this.d[k] = Math.min(this._maxCol(k), Math.max(MIN[k], s[k] + 2 * dx));
+    };
+    $(".set-grip-left").onmousedown = (e) =>
+      this._drag(e, "x", edge(() => "nav"), -1);
+    $(".set-grip-right").onmousedown = (e) =>
+      this._drag(e, "x", edge(() => (this._wide() ? "side" : "mid")));
+    $$("#settings-modal .cf-hsplit").forEach((el) => {
+      el.onmousedown = (e) => this._drag(e, "y", (dy, s) => {
+        if (el.dataset.hgrip === "dlg") this.d.h = s.h + 2 * dy;
+        else this.d.hdr = s.hdr + dy;
+      });
+    });
+    $$("#settings-modal .set-split, #settings-modal .set-grip, #settings-modal .cf-hsplit")
+      .forEach((el) => { el.ondblclick = () => this.reset(); });
+    addEventListener("resize", () => { if (Settings.isOpen()) this.apply(); });
+  },
+};
+
+// ===================== Settings dialog (Editor rail) =====================
+const Settings = {
+  page: "unit", _wired: false,
+  isOpen() { const b = $("#settings-modal"); return !!b && !b.classList.contains("hidden"); },
+  _wire() {
+    if (this._wired) return;
+    this._wired = true;
+    $("#set-close").onclick = () => this.close();
+    SettingsResize.wire();
+    $$("#settings-modal .set-nav-item").forEach((it) => {
+      // re-clicking the current row would reload the page and drop unsaved edits
+      it.onclick = () => { if (it.dataset.page !== this.page) this.selectPage(it.dataset.page); };
+    });
+    // ESC closes — unless the focus is inside a Monaco editor (it owns that key)
+    document.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape" || !this.isOpen()) return;
+      const ae = document.activeElement;
+      if (ae && ae.closest && ae.closest(".monaco-editor")) return;
+      this.close();
+    });
+    // a click on the backdrop does nothing on purpose
+  },
+  async open(page) {
+    this._wire();
+    $("#settings-modal").classList.remove("hidden");
+    $("#icon-settings").classList.add("active");
+    await this.selectPage(page || this.page || "unit");
+  },
+  close() {
+    $("#settings-modal").classList.add("hidden");
+    $("#icon-settings").classList.remove("active");
+    Editor.setPanel(Editor.panel);                 // restore the rail highlight
+    if (Editor.active) {
+      if (Editor.useMonaco && Editor.mInst) Editor.mInst.focus();
+      else if (Editor.ta) Editor.ta.focus();
+    }
+  },
+  async selectPage(page) {
+    this.page = page === "costfn" ? "costfn" : "unit";
+    const costfn = this.page === "costfn";
+    $$("#settings-modal .set-nav-item").forEach((it) =>
+      it.classList.toggle("active", it.dataset.page === this.page));
+    $("#set-content-unit").classList.toggle("hidden", costfn);
+    $("#set-content-costfn").classList.toggle("hidden", !costfn);
+    $("#set-split-side").classList.toggle("hidden", !costfn);
+    $("#set-side-costfn").classList.toggle("hidden", !costfn);
+    SettingsResize.apply();                        // the side list changes the width
+    this._renderActions();
+    if (costfn) await CostFn.show();
+    else await UnitSetting.mount($("#set-content-unit"));
+  },
+  _renderActions() {
+    const ad = $("#settings-actions");
+    ad.innerHTML = "";
+    const cancel = document.createElement("button");
+    cancel.textContent = t("common.cancel");
+    cancel.onclick = () => this.close();
+    ad.appendChild(cancel);
+    const right = document.createElement("div");
+    right.className = "set-act-right";
+    if (this.page === "costfn") {
+      const val = document.createElement("button");
+      val.textContent = t("set.validate");
+      val.onclick = () => CostFn.validate();
+      right.appendChild(val);
+    }
+    const save = document.createElement("button");
+    save.textContent = t("common.save"); save.className = "primary";
+    save.onclick = () => (this.page === "costfn" ? CostFn.save() : this._saveUnit());
+    right.appendChild(save);
+    ad.appendChild(right);
+  },
+  async _saveUnit() {
+    const ok = await UnitSetting.save();
+    if (ok) this.close();
+  },
+  // called from applyLang() when the language toggles
+  refreshTexts() {
+    if (!this.isOpen()) return;
+    this._renderActions();
+    if (this.page === "costfn") CostFn.refreshTexts();
+    else UnitSetting.refreshTexts();
   },
 };
 

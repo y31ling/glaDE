@@ -198,3 +198,21 @@ EMAIL_to_Oguri.txt
 # WebUI FindImage backend-settings icons ship in git; keep the blanket *.png
 # rule from silently dropping them (same precedent as source/icon/*.png).
 !webui/static/icons/*.png
+
+# ==================== V0.8.0-Crave ====================
+# GLADE's own outputs never ship: reproduction/validation experiment trees,
+# wide-prior MCMC working files, watchdog logs and the cal-server mirrors.
+experiments/
+wide/
+logs/
+exception/lai/
+exception/report/
+exception/mcmc_server_backup/
+exception/result.txt
+# Research reports produced WITH GLADE (kept local, like the V0.5.1 dev notes).
+manual/Img4_Demagnification_Impossibility_zh.md
+manual/Microimage_Blind_Spot_External_Survey_zh.md
+manual/Microimage_Blind_Spot_Plain_zh.md
+manual/jSO_Algorithm_Investigation_zh.md
+# systemd unit for the rented MCMC box (machine-specific paths).
+deploy/

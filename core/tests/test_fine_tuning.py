@@ -55,13 +55,23 @@ EARLY_STOP_PATIENCE = 10
 """
 
 _FT_LINE = "fine_tuning = (True, 'DE', 4.0, 1.0, 'DE', 4.0, 1.0, 'DE', 0.01, 4.0, 1.0)\n"
+_FT2_LINE = "fine_tuning = (2, 'DE', 4.0, 1.0, 'DE', 4.0, 1.0, 'DE', 0.01, 4.0, 1.0)\n"
 _COMPS = """
 'sie1': (1, 'sie', lens_z, {50, 300}, {-0.1, 0.1}, 0.0)
 'point1': (2, 'point', lens_z, {1e5, 1e7}, {-0.30, -0.20}, {-0.05, 0.05})
 """
+# two independent substructures for the mode-2 solo pipeline
+_COMPS2 = """
+'sie1': (1, 'sie', lens_z, {50, 300}, {-0.1, 0.1}, 0.0)
+'point1': (2, 'point', lens_z, {1e5, 1e7}, {-0.30, -0.20}, 0.0)
+'point2': (3, 'point', lens_z, {1e5, 1e7}, {0.20, 0.30}, 0.0)
+"""
 
 TRUTH = {"source_x": 0.03, "sigma": 200.0, "sie_x": 0.02,
          "log_mass": 6.0, "point_x": -0.25, "point_y": 0.0}
+
+TRUTH2 = {"source_x": 0.03, "sigma": 200.0, "sie_x": 0.02,
+          "log_m1": 6.0, "p1_x": -0.25, "log_m2": 6.4, "p2_x": 0.25}
 
 
 def _cfg(text, expect_errors=False):
@@ -100,10 +110,46 @@ class FakeLensSub:
                 for i, (ox, oy) in enumerate(self.obs)]
 
 
+class FakeLensSub2:
+    """Two independent point perturbers (x < 0 -> #1, x > 0 -> #2), each
+    controlling its own image residuals: mode-2 solo runs recover each one
+    alone and the re-assembled combined model sits exactly at TRUTH2."""
+
+    name = "fake2"
+
+    def __init__(self, obs_positions, obs_mags):
+        self.obs = np.asarray(obs_positions, dtype=float)
+        self.mags = np.asarray(obs_mags, dtype=float)
+
+    def compute_images(self, scene):
+        sie = next(c for c in scene.components if c.glafic_type == "sie")
+        d_src = scene.source_x - TRUTH2["source_x"]
+        d_sig = sie.params[0] / TRUTH2["sigma"] - 1.0
+        d_sx = sie.params[1] - TRUTH2["sie_x"]
+        d_m1 = d_p1 = d_m2 = d_p2 = 0.0
+        for pt in (c for c in scene.components if c.glafic_type == "point"):
+            if pt.params[1] < 0.0:
+                d_m1 = math.log10(max(pt.params[0], 1e-30)) - TRUTH2["log_m1"]
+                d_p1 = pt.params[1] - TRUTH2["p1_x"]
+            else:
+                d_m2 = math.log10(max(pt.params[0], 1e-30)) - TRUTH2["log_m2"]
+                d_p2 = pt.params[1] - TRUTH2["p2_x"]
+        rx = [d_src, 0.1 * d_sig, d_sx, 0.05 * d_m2]
+        ry = [d_p1, d_p2, 0.05 * d_m1, 0.0]
+        return [(ox + rx[i], oy + ry[i], self.mags[i])
+                for i, (ox, oy) in enumerate(self.obs)]
+
+
 def _fake(cfg):
     from core.optimize import build_obs
     obs = build_obs(cfg)
     return FakeLensSub(obs.positions, obs.magnifications)
+
+
+def _fake2(cfg):
+    from core.optimize import build_obs
+    obs = build_obs(cfg)
+    return FakeLensSub2(obs.positions, obs.magnifications)
 
 
 # --------------------------------------------------------------------------- #
@@ -116,9 +162,29 @@ def test_key_parses_into_algorithm_section():
     assert isinstance(raw, tuple) and len(raw) == 11
     spec, errors = parse_fine_tuning(cfg)
     assert errors == []
-    assert spec.activate is True
+    assert spec.activate is True and spec.mode == 1
     assert [r.algorithm for r in spec.rounds] == ["DE", "DE", "DE"]
     assert spec.perturb == 0.01 and spec.top_k == 3
+
+
+def test_mode_values_parse():
+    # mode 2 in the tuple slot
+    cfg, _ = _cfg(_BASE + _FT2_LINE + _COMPS2)
+    spec, errors = parse_fine_tuning(cfg)
+    assert errors == [] and spec.mode == 2 and spec.activate is True
+    # mode 1 as a number == True
+    cfg, _ = _cfg(_BASE + _FT_LINE.replace("(True,", "(1,") + _COMPS)
+    spec, errors = parse_fine_tuning(cfg)
+    assert errors == [] and spec.mode == 1
+    # mode 0 in the tuple slot deactivates without error
+    cfg, _ = _cfg(_BASE + _FT_LINE.replace("(True,", "(0,") + _COMPS)
+    spec, errors = parse_fine_tuning(cfg)
+    assert errors == [] and spec.mode == 0 and spec.activate is False
+    # bare scalar 1 / 2 need the full tuple (like bare True)
+    for bare in ("fine_tuning = 1\n", "fine_tuning = 2\n"):
+        _, issues = _cfg(_BASE + _COMPS + bare, expect_errors=True)
+        assert any(i.is_error and i.code == "bad_fine_tuning"
+                   and "full tuple" in i.message for i in issues), bare
 
 
 def test_upper_alias_and_aux_keys():
@@ -135,8 +201,8 @@ def test_upper_alias_and_aux_keys():
 
 def test_validate_rejects_malformed_tuples():
     bad = [
-        ("fine_tuning = (True, 'DE', 4, 1)\n", "11-tuple"),           # arity
-        ("fine_tuning = True\n", "11-tuple"),                          # bare True
+        ("fine_tuning = (True, 'DE', 4, 1)\n", "tuple"),              # arity
+        ("fine_tuning = True\n", "tuple"),                             # bare True
         ("fine_tuning = (True, 'amoeba', 4, 1, 'DE', 4, 1, 'DE', 0.01, 4, 1)\n",
          "amoeba"),
         ("fine_tuning = (True, 'DE', 4, 1, 'foo', 4, 1, 'DE', 0.01, 4, 1)\n",
@@ -145,6 +211,8 @@ def test_validate_rejects_malformed_tuples():
          "perturb"),
         ("fine_tuning = (True, 'DE', 4, 1, 'DE', 4, 1, 'DE', 0.01, -1, 1)\n",
          "round-3 A"),
+        ("fine_tuning = (3, 'DE', 4, 1, 'DE', 4, 1, 'DE', 0.01, 4, 1)\n",
+         "mode"),                                                  # bad mode
     ]
     for line, needle in bad:
         _, issues = _cfg(_BASE + _COMPS + line, expect_errors=True)
@@ -154,7 +222,7 @@ def test_validate_rejects_malformed_tuples():
 
 
 def test_validate_false_and_absent_are_silent():
-    for extra in ("", "fine_tuning = False\n"):
+    for extra in ("", "fine_tuning = False\n", "fine_tuning = 0\n"):
         cfg, issues = _cfg(_BASE + _COMPS + extra)
         assert not any(i.code in ("bad_fine_tuning", "fine_tuning_inactive")
                        for i in issues)
@@ -201,6 +269,26 @@ def test_cross_category_shared_variable_falls_back():
                for i in issues)
     spec, _, warns = resolve_fine_tuning(cfg)
     assert spec is None and any("shift" in w for w in warns)
+
+
+def test_mode2_shared_var_across_substructures_falls_back():
+    # a variable shared by TWO substructure components: fine in mode 1
+    # (one joint round-2 dimension), a fallback in mode 2 (the solo runs
+    # would each fit their own copy)
+    comps = ("sx = {-0.4, 0.4}\n"
+             "'sie1': (1, 'sie', lens_z, {50, 300}, {-0.1, 0.1}, 0.0)\n"
+             "'point1': (2, 'point', lens_z, {1e5, 1e7}, sx, 0.0)\n"
+             "'point2': (3, 'point', lens_z, {1e5, 1e7}, sx, 0.0)\n")
+    cfg1, issues1 = _cfg(_BASE + _FT_LINE + comps)
+    assert not any(i.code == "fine_tuning_inactive" for i in issues1)
+    spec1, _, warns1 = resolve_fine_tuning(cfg1)
+    assert spec1 is not None and warns1 == []
+
+    cfg2, issues2 = _cfg(_BASE + _FT2_LINE + comps)
+    assert any(i.code == "fine_tuning_inactive" and "sx" in i.message
+               for i in issues2)
+    spec2, _, warns2 = resolve_fine_tuning(cfg2)
+    assert spec2 is None and any("mode 2" in w and "sx" in w for w in warns2)
 
 
 # --------------------------------------------------------------------------- #
@@ -284,6 +372,102 @@ def test_round2_freezes_shared_variable_every_reference():
     assert abs(sie.params[1].value - 0.05) < 1e-12
     assert abs(sie.params[2].value - 0.05) < 1e-12
     assert "off" not in c2.user_vars
+
+
+def test_round2_solo_config_keeps_one_substructure():
+    from core.optimize.fine_tuning import build_round2_solo_config
+    cfg, _ = _cfg(_BASE + _FT2_LINE + _COMPS2)
+    spec, _, _ = resolve_fine_tuning(cfg)
+    assert spec.mode == 2
+    c1 = build_round1_config(cfg, spec)
+    p1 = OptProblem(c1)
+    truth_by_label = {"source_x": TRUTH2["source_x"],
+                      "sie1.sigma": TRUTH2["sigma"], "sie1.x": TRUTH2["sie_x"]}
+    seed = np.asarray([math.log10(truth_by_label[d.label]) if d.log
+                       else truth_by_label[d.label] for d in p1.dims])
+
+    c2s = build_round2_solo_config(cfg, spec, p1.dims, seed, sub_index=3)
+    # macro kept + frozen, point1 removed, point2 kept with its global index
+    assert [c.name for c in c2s.components] == ["sie1", "point2"]
+    assert c2s.components[1].index == 3
+    sie = c2s.components[0]
+    assert isinstance(sie.params[0], Fixed)
+    assert abs(sie.params[0].value - TRUTH2["sigma"]) < 1e-9
+    p2s = OptProblem(c2s)
+    assert [d.label for d in p2s.dims] == ["point2.mass", "point2.x"]
+    assert p2s.dims[0].target == ("comp_param", 3, 0)
+    # single-stage round config: pipeline keys stripped, per-round algo applied
+    assert "fine_tuning" not in c2s.algorithm
+    assert c2s.algorithm["OPTIMIZER"] == "DE"
+    # the caller's cfg is untouched
+    assert len(cfg.components) == 3
+
+
+def test_mag_trend_round_scoping():
+    """mag_trend_coef (the macro-only |mu| headroom prior) survives into the
+    round-1 config and is stripped from rounds 2/3."""
+    cfg, _ = _cfg(_BASE + "mag_trend_coef = 0.5\n" + _FT_LINE + _COMPS)
+    spec, _, _ = resolve_fine_tuning(cfg)
+    c1 = build_round1_config(cfg, spec)
+    assert c1.algorithm["mag_trend_coef"] == 0.5
+    p1 = OptProblem(c1)
+    truth_by_label = {"source_x": TRUTH["source_x"],
+                      "sie1.sigma": TRUTH["sigma"], "sie1.x": TRUTH["sie_x"]}
+    seed = np.asarray([math.log10(truth_by_label[d.label]) if d.log
+                       else truth_by_label[d.label] for d in p1.dims])
+    c2 = build_round2_config(cfg, spec, p1.dims, seed)
+    assert "mag_trend_coef" not in c2.algorithm
+    incumbents = {("source", "source_x"): 0.05,
+                  ("comp_param", 1, 0): 210.0,
+                  ("comp_param", 1, 1): 0.03,
+                  ("comp_param", 2, 0): 1e6,
+                  ("comp_param", 2, 1): -0.25,
+                  ("comp_param", 2, 2): 0.0}
+    c3 = build_round3_config(cfg, spec, incumbents)
+    assert "mag_trend_coef" not in c3.algorithm
+    # the caller's cfg keeps the user's key untouched
+    assert cfg.algorithm["mag_trend_coef"] == 0.5
+
+
+def test_mag_trend_14_tuple_per_round():
+    """The 14-tuple carries a per-round mag_trend_coef after each round's B;
+    it OVERRIDES the standalone key inside the pipeline. Round 2/3 > 0 is an
+    active-run advisory, not a fallback."""
+    from core.format.diagnostics import WARNING
+    # round1 MT=2.0, round2 MT=0, round3 MT=0; also a standalone key that the
+    # per-round values must override
+    ft14 = ("mag_trend_coef = 9.0\n"
+            "fine_tuning = (True, 'jSO', 4, 0, 2.0, 'DE', 5, 1, 0, "
+            "'BIPOP-CMA-ES', 0.01, 5, 1, 0)\n")
+    cfg, issues = _cfg(_BASE + ft14 + _COMPS)
+    spec, errs, warns = resolve_fine_tuning(cfg)
+    assert not errs and spec is not None
+    assert [r.mag_trend for r in spec.rounds] == [2.0, 0.0, 0.0]
+    assert spec.perturb == 0.01 and spec.rounds[2].coef_a == 5.0
+    c1 = build_round1_config(cfg, spec)
+    assert c1.algorithm["mag_trend_coef"] == 2.0     # per-round overrides 9.0
+    p1 = OptProblem(c1)
+    seed = np.asarray([math.log10(150.0) if d.log else 0.05 for d in p1.dims])
+    c2 = build_round2_config(cfg, spec, p1.dims, seed)
+    assert "mag_trend_coef" not in c2.algorithm       # MT2 = 0 strips it
+    inc = {("source", "source_x"): 0.05, ("comp_param", 1, 0): 210.0,
+           ("comp_param", 1, 1): 0.03, ("comp_param", 2, 0): 1e6,
+           ("comp_param", 2, 1): -0.25, ("comp_param", 2, 2): 0.0}
+    c3 = build_round3_config(cfg, spec, inc)
+    assert "mag_trend_coef" not in c3.algorithm       # MT3 = 0 strips it
+
+    # a nonzero round-2 trend still ACTIVATES the pipeline but warns
+    ft_warn = ("fine_tuning = (True, 'jSO', 4, 0, 2.0, 'DE', 5, 1, 1.5, "
+               "'BIPOP-CMA-ES', 0.01, 5, 1, 0)\n")
+    cfg2, issues2 = _cfg(_BASE + ft_warn + _COMPS)
+    spec2, errs2, warns2 = resolve_fine_tuning(cfg2)
+    assert spec2 is not None and not errs2            # active, not a fallback
+    assert any("round 2" in w and "mag_trend_coef" in w for w in warns2), warns2
+    assert any(i.severity == WARNING and i.code == "fine_tuning_advisory"
+               for i in issues2), issues2
+    # round 2 still gets the (dubious) override the user asked for
+    c2b = build_round2_config(cfg2, spec2, p1.dims, seed)
+    assert c2b.algorithm["mag_trend_coef"] == 1.5
 
 
 def test_round3_box_semantics():
@@ -445,6 +629,95 @@ def test_pipeline_end_to_end_converges():
     full = OptProblem(cfg)
     for d in full.dims:
         assert d.target in ft.winner_values, d.target
+
+
+def test_solo_slugs_are_path_safe_and_unique():
+    from types import SimpleNamespace as NS
+
+    from core.optimize.fine_tuning import _solo_slugs
+
+    def comp(index, name):
+        return NS(index=index, name=name)
+
+    # clean names pass through untouched
+    assert _solo_slugs([comp(4, "point1"), comp(5, "point2")]) == \
+        {4: "point1", 5: "point2"}
+    # duplicates (legal in a .dat) are disambiguated by the component index
+    s = _solo_slugs([comp(2, "pt"), comp(3, "pt")])
+    assert s == {2: "pt_2", 3: "pt_3"}
+    # a pre-existing name equal to a decorated duplicate stays distinct
+    s = _solo_slugs([comp(2, "pt"), comp(3, "pt"), comp(4, "pt_2")])
+    assert len(set(s.values())) == 3
+    # path separators / traversal / URL-hostile chars never survive
+    for hostile in ("a/b", "../../../x", "a#b?c", "..", "a b\tc"):
+        (slug,) = _solo_slugs([comp(7, hostile)]).values()
+        assert "/" not in slug and "\\" not in slug and "#" not in slug
+        assert not any(part == ".." for part in slug.split("_")), slug
+        assert slug, hostile
+    # length capped (the stage dir feeds a 100-char glafic prefix buffer)
+    (slug,) = _solo_slugs([comp(1, "x" * 300)]).values()
+    assert len(slug) <= 24
+
+
+def test_mode2_pipeline_end_to_end_converges():
+    # auto_check = 0: the combined/incumbent scoring must stay on the plain
+    # loss with the analytic fake backend (no glafic-binary micro-audit)
+    cfg, _ = _cfg(_BASE + "auto_check = 0\n" + _FT2_LINE + _COMPS2)
+    spec, _, _ = resolve_fine_tuning(cfg)
+    assert spec.mode == 2
+    stages = []
+
+    def hook(stage, chain, result):
+        stages.append((stage, chain,
+                       [d.label for d in result.problem.dims]))
+
+    ft = run_fine_tuning(cfg, backend=_fake2(cfg), spec=spec,
+                         stage_hook=hook, log=lambda m: None)
+    assert ft.winner.loss < 1e-3, ft.winner.loss
+
+    # each chain ran one solo per substructure, in component order
+    for ch in ft.chains:
+        assert [r.problem.dims[0].target[1] for r in ch.round2_solo] == [2, 3]
+        # solo problems carry ONLY that component's dims
+        for r, name in zip(ch.round2_solo, ("point1", "point2")):
+            assert all(d.label.startswith(name) for d in r.problem.dims), \
+                [d.label for d in r.problem.dims]
+        # the combined result spans BOTH substructures and agrees with the
+        # solo fits (it is the re-assembled model, not a new search)
+        combined = {d.label: ch.round2.problem.dims[i]
+                    for i, d in enumerate(ch.round2.problem.dims)}
+        assert {"point1.mass", "point1.x", "point2.mass", "point2.x"} \
+            <= set(combined)
+    # stage hooks: named solo stages + the combined 'round2' stage
+    names = [s[0] for s in stages]
+    assert "round2_point1" in names and "round2_point2" in names
+    assert "round2" in names and "round1" in names
+
+    # the fitted values recover TRUTH2 for both perturbers
+    fitted = ft.winner.fitted
+    for label, truth in (("point1.mass", 10 ** TRUTH2["log_m1"]),
+                         ("point1.x", TRUTH2["p1_x"]),
+                         ("point2.mass", 10 ** TRUTH2["log_m2"]),
+                         ("point2.x", TRUTH2["p2_x"])):
+        assert abs(fitted[label] - truth) / max(abs(truth), 1e-12) < 0.02, \
+            (label, fitted[label], truth)
+
+    # winner_values covers every FULL-problem dimension (MCMC re-seeding)
+    full = OptProblem(cfg)
+    for d in full.dims:
+        assert d.target in ft.winner_values, d.target
+
+
+def test_mode2_is_deterministic():
+    def run():
+        cfg, _ = _cfg(_BASE + "auto_check = 0\n" + _FT2_LINE + _COMPS2)
+        spec, _, _ = resolve_fine_tuning(cfg)
+        return run_fine_tuning(cfg, backend=_fake2(cfg), spec=spec,
+                               log=lambda m: None)
+    a, b = run(), run()
+    assert a.winner_chain == b.winner_chain
+    assert np.array_equal(a.winner.x, b.winner.x)
+    assert a.winner.loss == b.winner.loss
 
 
 def test_round3_never_regresses_below_incumbent():

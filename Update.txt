@@ -1,3 +1,232 @@
+V0.8.0-Crave - 显式损失函数（###### Loss 块）+ MCMC 断点续跑与采样器升级
+
+- 新增 .dat 语法：###### 围栏代码块。围栏是一整行 6 个及以上 #（允许首尾空白），
+  块内是真正的 Python，且必须只赋值 Loss（fine_tuning 各轮用 Loss_1 / Loss_2 /
+  Loss_3）。块体不参与 .dat 语法（块内 # 就是 Python 注释），文件其余部分行号
+  不变，诊断仍指向物理行。
+- 块在每个候选上执行一次，命名空间 = 内置变量 + np / math / INVALID + 一小撮
+  白名单 builtins；import 与双下划线名在解析期即拒。Loss = INVALID 主动否决该
+  候选；块抛异常按 loss = 1e15 否决并打印一次警告，返回非有限值则静默否决。
+- 点源内置变量：chi2_pos、chi2_mag、penalty、mag_trend(_raw)、LOSS_COEF_A/B、
+  LOSS_PENALTY_PL、mag_trend_coef、abs_mag、n_img、n_pred、n_missing、
+  missing_img_penalty，逐像数组 obs_*/pred_*/delta_*/chi2_*_img/matched，以及
+  逐像标量 obs_img{k}_*、pred_img{k}_*、delta_img{k}、chi2_pos_img{k}。延展源
+  （FITS）换成 glafic c2calc 分量 pos/flux/td/prior_pt/pixel/prior_ext/
+  prior_lens/penalty 与 W_*。像的筛选、像数检查与 n_missing ×
+  missing_img_penalty 都在块之外——块只负责"匹配好之后怎么打分"。
+- 块还能读**本文件自己的模型参数**：`<组件名>_<参数名>`（如 `anfw1_c`、
+  `sie1_sigma`）、`<组件名>_z`，以及 `source_x` / `source_y` / `hubble`——取的是
+  该候选的当前值，于是可以在损失里直接写关于模型的先验或惩罚。组件名会先转成
+  合法标识符，重名的加 `_2`、`_3`；与内置变量重名时内置的优先；写错的名字在
+  校验期就报 `bad_loss`。这些名字不进 LossConfig 的 repr，因此不影响 MCMC
+  断点指纹。
+- 优先级：文件里的 Loss 块 > 显式写出的旧键（LOSS_COEF_A/B、LOSS_PENALTY_PL、
+  延展源 W_*；仍然可用，但多一条弃用警告）> 工作区预设注册表里启用的预设 >
+  内置 legacy 预设。缺省链路与 V0.7 逐位一致：AST 形状等于历史公式的块会被识别
+  并走原生 numpy 路径，不逐候选执行 Python。
+- 预设注册表 InputFiles/.cost_functions.json（就近查找，与 UnitSetting 档案同
+  规则）。内置 legacy / simple / hinge（点源）与 legacy_ext / simple_ext（延展
+  源），默认启用 legacy / legacy_ext——全新工作区的数值与从前完全相同。
+- WebUI：编辑器工具栏的"单位设置"图标改为"设置"对话框（左栏分页：单位设置 /
+  损失函数；可拖拽改尺寸并记忆）。损失函数页有只读的变量速查表、带补全与错误
+  标记的代码编辑器、预设侧栏、"应用为" Loss/Loss_1..3 选择器与 Validate 试算；
+  保存时写入预设、设为启用，并把围栏块插入当前打开的 .dat（保留撤销历史）。
+  后端新增 /api/costfn 与 validate / save / delete / restore / activate 五个
+  POST 接口。
+- 库 API：glade.set_loss / get_loss / clear_loss / check_loss / loss_presets /
+  loss_variables / loss_header / loss_text / insert_loss / LossEvalError，外加
+  惰性的 glade.costfn。损失可以是表达式字符串、块源码，或一个普通 def 函数
+  （形参名即内置变量，带默认值的形参当常数）。只有源码会被搬运，因此能穿过
+  DE 与 emcee 的进程池；lambda 和 REPL 里定义的函数会被拒绝并给出提示。
+- 全轨道同一个损失：CPU DE / BIPOP-CMA-ES / jSO、批量 GPU、微像审计、MCMC、
+  calcimage、glafic 验证与报告三联图。glade_output_*.dat 把块原样导出（含从
+  预设注入的），运行开始时打印一行 [loss] cost function: <来源>。
+- 校验期就编译并在合成数据上试算一次，错误带 .dat 物理行号，NameError 报成
+  "不是内置变量"。新增诊断码 bad_loss / legacy_loss_keys / loss_legacy_ignored
+  / loss_round_unused / costfn_registry_bad。
+- fine_tuning 新增 5 元组 (mode, algo1, algo2, algo3, perturb)：不再带 A/B
+  系数，每轮的损失取该轮的 Loss_1 / Loss_2 / Loss_3 块，缺则用文件的 Loss 块。
+  旧的 11 元组与 14 元组照旧解析、行为不变。各阶段导出的 glade_output 会把该轮
+  实际用的损失写成普通 Loss 块，可直接单独重跑。
+- MCMC 断点续跑：每步刷入 HDF5，默认 <运行目录>/mcmc_chain.h5（runjob 新增
+  --checkpoint 指定路径），文件存在即自动续跑——不重放历史、不重新播种，续出
+  的链与未被打断的链一致。文件里带一个 glade_fingerprint 属性（先验 / 损失 /
+  网格 / 宇宙学 / 各维定义的哈希）；指纹或 (walkers, ndim) 对不上时硬报错，
+  而不是把两条不同的后验拼起来。延展源 MCMC 不落盘。新增依赖 h5py。
+- 新增 .dat 键 MCMC_MOVES（默认 'stretch'，即此前的 emcee StretchMove）：'de'
+  改用 0.9×DEMove(gamma0=0.10) + 0.1×DEMove(gamma0=1.0) 的混合，实测 20 / 26 维
+  宽先验链每步有效样本 1.7–2.1 倍。不提供 snooker——emcee 3.1.6 的
+  DESnookerMove 归一化有误，会把边缘分布压窄。
+- 新增 .dat 键 MCMC_INIT_COV（默认无）：'laplace' 用似然自身的曲率决定初始
+  walker 云——有限差分 Hessian 给方向、沿各方向剖面行走给宽度；其它值当作已有
+  链的 HDF5 路径，用其样本协方差播种。两者最后都解一个尺度，使典型 walker 的
+  对数似然比种子低约 ndim/2。仅在 MCMC_PERTURBATION ≤ 0 且本次运行有种子
+  （DE 最优或 --seed-params）时生效。
+- MCMC_PERTURBATION ≤ 0 从"退化值"改为"自动定初始球"：按 1e-2…1e-6 的比例阶梯
+  逐个试，取仍满足"中位 walker 对数似然 ≥ 种子 − ndim/2"的最大者。
+- runjob 新增 --seed-params <best_params.txt>：纯 mcmc 模式也能从既有最优解起步
+  （值按搜索空间编码，质量类维度取 log10；缺项退回盒心并告警，越界值裁剪并
+  高声警告）。
+- MCMC 产物：新增 mcmc_chain.npy（原始链）与 mcmc_tau.npy，控制台打印 tau
+  （max/median、链长折合多少个 tau）与 ESS。mcmc_summary.txt 增加表头（链形状、
+  burn-in、是否有种子、tau/ESS）与每参数 tau 列；log10 采样的维度改写作
+  log10(name) = ... # name = <线性值>，按老格式解析该文件的脚本需要适配。
+  MCMC_BURNIN 超过链长时钳到链长 − 1 并告警，不再产生空后验。
+- 结果图：glafic 验证阶段的微像审计若把某个观测像解成多根，三联图用簇 Σ|μ|
+  重绘该像的模型放大率条并在标题写出物理损失，审计判定为假解时加
+  "FAKE SOLUTION" 标记（红色 μ@obs 点仍是单根，两者之差正是盲区藏起来的东西）。
+- 新增两个仅 Python 可用（MCMC_MOVES 不接受、无对应 .dat 键）的研究接口：
+  core/mcmc/moves.py 的 LocalDEMove（差分向量只从 k 个最近邻 walker 取，带精确
+  的 Hastings 修正，弯曲脊上不再横切）与 core/mcmc/shear.py 的 ShearMap /
+  ShearedLogProb（单位雅可比的"拉直"重参数化，用导频链拟合，故不需要雅可比
+  修正项）。
+- 修复：MCMC 似然不再把引擎的 ImportError 吞成 -inf（缺 PYTHONPATH 时立刻报错，
+  而不是给出一条全 -inf 的"病态后验"）；WebUI 的单位档案名与预设名改经 esc()
+  输出，堵住 innerHTML 注入；Clave 分辨率钳制的文案写反了，正确说法是"最细有效
+  网格 ≤ 4096×4096、初始网格 ≤ 1024×1024、maxlev ≤ 8"（UI 与手册同步改正）。
+- `tools/` 新增 18 个面向现代管线（读 `runs/<id>/`、与具体模型无关）的脚本，
+  手册 §9.6 有一览表：MCMC 诊断（`mcmc_diag` / `mcmc_report` /
+  `mcmc_identifiability` / `mcmc_wall_probe` / `mcmc_maxlev_check` /
+  `mcmc_autocheck_audit` / `mcmc_roughness`）、采样器调参（`mcmc_gamma_probe` /
+  `mcmc_move_bakeoff` / `mcmc_shear_probe` / `mcmc_shear_run`）、工作流
+  （`reseed_from_chain` / `make_wide_dat` / `verify_to_calcimage` /
+  `check_center_spread` / `source_plane_map`）、图（`micro_zoom`）与
+  `ram_watchdog.sh`（WSL2 下 CUDA 超额分配会溢出到宿主内存打挂整台虚拟机）。
+- 兼容性：不写 Loss 块也不改启用预设时，一切数值与 V0.7 逐位一致（旧键只是多
+  一条弃用警告）。三处破坏性变更：老 .dat 里当分隔线用的整行 ###### 现在会被当
+  成围栏起始（未闭合即语法错）；Loss / Loss_1..3 成为保留名，老文件若拿它们当
+  自定义变量必须改名；带围栏块的 .dat 无法被 V0.8 之前的 GLADE 读取。另外初始
+  walker 不可行时的重抽宽度由 max(MCMC_PERTURBATION, 0.02) 改为
+  3×MCMC_PERTURBATION，这类运行不再与 V0.7.x 同种子逐位一致。
+- 版本号：core / glade / Rhongomyniad 同步升到 0.8.0。
+
+V0.7.3 - 中心像条件忽略规则：center_image_ignore / ignore_center_mag / ignore_global_mag
+
+- 背景：点源路径历史规则是"预测像数恰为 n_obs+1 时无条件丢弃 |μ| 最小的那个"——
+  等于无条件允许一个任意亮度的中心像。glafic 原生也只有二元 chi2_checknimg
+  （任何多像 1e30 拒绝 / 任何多像零代价放过），两边都没有亮度阈值。本版把
+  "第五像最亮能亮到多少才不再被无视"变成可配置项。
+- 新增 .dat 键 center_image_ignore（默认 True；别名 CENTER_IMAGE_IGNORE）：
+  离宏观透镜中心最近的预测像，仅当其 |μ| < ignore_center_mag 时被丢弃；更亮
+  则视作真实的第 N+1 个像，候选在像数检查中被拒绝——即"这么亮的中心像早该被
+  观测到"。规则最多丢一个像，且不看像数先行判定（恰 n_obs 张里含暗中心像时
+  丢弃后走 missing_img_penalty / 硬拒绝路径）。False 恢复 pre-V0.7.3 的无条件
+  最暗丢弃（bit-identical）。
+- 新增 .dat 键 ignore_center_mag（默认 0.1；别名 IGNORE_CENTER_MAG）：上述
+  中心像丢弃的 |μ| 阈值，严格小于号。
+- 新增 .dat 键 ignore_global_mag（默认 0.0 = 关闭；别名 IGNORE_GLOBAL_MAG）：
+  任何 |μ| 低于该值的预测像在一切计数逻辑之前先行丢弃（不限位置、不限像数）。
+  微像守卫（auto_check）双重豁免：紧凑扰动体触发半径内的暗种子根不被截断
+  （单根 |μ| 在那里不是可观测量，真观测量是簇 Σ|μ|——砍掉种子会重开盲区、
+  反而让亮单根假解胜出，对抗性审查实证后修正），放大镜簇根本身也永不经过
+  此过滤。
+- 透镜中心：打分路径持有具体场景时，逐候选取该候选的真实主透镜 (x, y)
+  （首个有效角色为 lens 的组件；Nl/Ns 后缀优先，其次模型 schema 类别，与
+  微像审计的角色判定同源；全无 lens 角色时退回首个组件——主晕若未标 Nl 且
+  排在扰动体之后，建议补 Nl 后缀）。无场景的旁路（如 WebUI amoeba 结果图）
+  退回配置层中点；共享 {lo,hi} 变量按槽位 unit_scales 换算引擎单位（修正了
+  非默认 UnitSetting 下中心错位千倍的初版 bug）。
+- validate 守卫：ignore_center_mag / ignore_global_mag 必须为有限数 ≥ 0
+  （{lo,hi} 撞名给出改名提示），center_image_ignore 必须为 True/False——
+  负阈值会同时禁用条件与 legacy 丢弃、把所有 n_obs+1 候选无诊断地拒绝，
+  故一律 ERROR。glafic verify 在 missing_img_penalty > 0 时改用部分匹配
+  打分（同 in-loop 口径），不再因像数不足直接放弃对比。
+- 全路径一致生效：CPU DE / BIPOP-CMA-ES / jSO、批量 GPU（审计与非审计内联
+  路径同浮点）、MCMC、fine_tuning 全部轮次、report 三联图、glafic verify、
+  WebUI amoeba 结果图；tools/verify_to_calcimage 生成的钉扎 .dat 携带三键。
+  extend 路径不适用（其点源项走 glafic 自身的 chi2_checknimg 语义）。
+- fine_tuning 每阶段（round 1 及每链的 round 2 / round 3）完成时即在其
+  ft_* 子目录渲染该阶段自己的 result.png 三联图（与最终结果图同一渲染器、
+  同阶段损失口径），best_params.txt 与 glade_output .dat 仍先行落盘；渲染
+  失败只告警不中断，status.json 各 stage 条目新增 triptych 字段，WebUI
+  结果区随各阶段完成逐一展示。
+- auto_check = 2：微像审计的严格优化期门限。V0.7.2 的双门限作用于"乐观
+  下界"（触发像放大率项抹零）——当所有像都落在触发区时（如 king 核半径
+  几十 mas，r_trig = 10·theta_scale + 2 mas 吞掉整个子晕搜索盒），整个
+  放大率 χ² 被抹零、门限完全失效，每个候选全审（实测 nfw-king round 2
+  每代 65–70 s vs nfw-nfw 9–10 s）。auto_check = 2 改为在**实际**值上把
+  关：仅当候选普通 loss 严格低于上一代最优、且实际固定口径 χ²
+  （1·χ²_pos + 1·χ²_mag）≤ 300 时才做微解。代价（文档明示）：单根暗于
+  观测、需混合增亮才成立的真解不再被优化期救回；"打破纪录的假解必被
+  审计"的方向性保证保留（χ² ≤ 300 内）。报告层对最终胜者仍无条件审计，
+  MCMC 对每个 walker 仍无条件审计；CPU 轨道只应用 χ² 一半（多进程无跨
+  候选最优）。validate 新增 auto_check 守卫（True/False/0/1/2 之外一律
+  ERROR，防止 bool() 静默转 True）。
+- Clave 分辨率设置（⚙）：CPU/GPU 开关右侧新增齿轮按钮，打开设置弹窗
+  （左侧页签目前只有"分辨率"一页，结构已为后续页预留）。可把 pix_poi
+  从"自动（随视场自适应）"切到手动数值，并设置 maxlev（1–8）；弹窗实时
+  显示最细有效网格 dp = pix_poi / 2^(maxlev−1) 与服务端上次实际生效值。
+  设置存 localStorage 跨会话保留，"应用"立即重算，findimg 与导出 .dat
+  的网格键使用同一生效值。安全钳制（仅手动值触发，全自动请求与旧版逐位
+  一致）：最细有效网格 ≤ 4096×4096、初始网格 ≤ 1024×1024、maxlev ≤ 8——
+  glafic 逐层查表内存随最细网格增长，无钳制时几 mas 初始网格 + maxlev 8
+  实测吃 7 GiB 以上并卡死数分钟，钳制后同一请求 0.2 s 完成。
+- fine_tuning 首元素由布尔改为模式 0/1/2（True/False 仍等价于 1/0，全向后
+  兼容）：0 = 关闭；1 = 现状（第 2 轮所有子结构联合搜索）；新增 2 = 第 2 轮
+  按组件顺序逐个子结构单独优化——每次只保留"宏观（冻结在链种子）+ 一个
+  子结构"，其余子结构整个移除，维度大幅缩小、避免高维联合搜索把单个扰动体
+  的盆地淹没；全部单独轮结束后把各自最优重新组装成组合模型并打分
+  （auto_check 开启时经微像审计、A2/B2 口径），该组合损失作为链的第 2 轮
+  损失参与淘汰与第 3 轮联合抛光。单独阶段存档 ft_round2_<组件名>_chain<n>/
+  （组件名先转文件系统安全字符并截断 24 字符，重名组件以下标区分——.dat 不
+  禁止重名，未消毒的名字会互相覆盖甚至写出作业目录外），组合模型仍在
+  ft_round2_chain<n>/；status.json 的 fine_tuning 块新增 mode 字段。无 {lo,hi}
+  的子结构跳过单独轮、以固定值回到组合模型；mode 2 下共享 {lo,hi} 变量横跨
+  多个子结构组件时回退普通运行（各单独轮会各自拟合一份）。
+
+V0.7.2 - auto_check 微像审计三级门限（角色门限 + 双损失门限），优化期审计开销大幅下降
+
+- 角色门限：主透镜角色的组件不再被当作紧凑扰动体。
+  - 有效角色 = Nl/Ns 索引后缀优先，其次模型 schema 类别；lens 角色一律豁免审计，
+    substructure 角色继续按尺寸门限（theta_scale ≤ 100 mas）判定。
+  - 双用模型（nfw / king / jaffe / tnfw 等，schema 默认子结构）：不标注 → 照旧按
+    尺寸判定；标 "l"（声明为主透镜）→ 豁免。反向亦然：星系模型（sie / sers 等，
+    schema 默认 lens）标 "s"（例如把贴近某个像的卫星星系建模为 sers）→ 强制进入
+    尺寸门限。锁定与否不影响判定（锁定的紧凑子晕仍会被审计）。
+  - 背景：SIE-pm 第一轮宽域采样中，80% 的随机候选因 SIE（σ < 88 km/s 即"紧凑"）
+    或低质量 Sersic 触发审计，每代付出约 5 倍开销，而这些宏观候选物理上不可能
+    以微像方式作假。
+- 双损失门限（仅优化期 in-loop 审计；报告层对最终胜者的审计保持无条件）。两个
+  门限都作用于"审计后损失的乐观下界"——审计的 Σ|μ| 替换只会抬高触发像的 |μ|，
+  所以把触发像的放大率 χ² 项全部抹零即得真下界。由此双向保证：假解（放大率超
+  预测）想刷新纪录必被审计戳穿；靠混合增亮才能达到观测的真解（放大率缺额型，
+  通量异常的正主案例）也绝不会被门限藏掉：
+  - 门限 1（仅批量 GPU 路径）：乐观下界仍差于"上一代结束时的最佳 loss"→ 跳过
+    微解，按普通 loss 计分。基准每代冻结一次，chunk 顺序无关、同种子完全可复现。
+  - 门限 2（GPU 与 CPU 路径）：固定口径 χ²（1×chi2_pos + 1×chi2_mag，无罚项、
+    |μ| 口径、不受 LOSS_COEF_A/B 影响）的乐观下界 > 300 → 跳过微解。阈值为内部
+    常量 AUDIT_GATE_CHI2 = 300，刻意不设 .dat 键，保证跨输入文件可比。
+  - MCMC 路径两个门限均不启用（每个 walker 的似然都参与塑造后验，审计必须无条件）；
+    CPU 路径不启用门限 1（scipy DE 多进程 worker 下共享代际基准会引入调度顺序
+    不确定性）。
+- 审计口径贯通（对抗性审查后修正）：fine_tuning 第三轮 incumbent 守卫的重打分与
+  runjob 胜者 headline 重打分改用审计口径（绑定或 glafic 二进制求解器，best-effort
+  失败回退普通 loss）——否则未审计的单根低分可越过守卫加冕、或在 headline 上给
+  微像假解打折。MCMC-only 模式（--mode mcmc）对激活 fine_tuning 的 .dat 同样剥离
+  mag_trend_coef（此前仅 findimage/de+mcmc 剥离，同一 .dat 两种入口后验口径不一致）。
+- 保留字防护：组件元组或表达式引用了与算法保留键同名的标量（如旧 .dat 把
+  mag_trend_coef 当自定义常量）→ 解析仍照常，但 lint 发 reserved_key_ref 警告
+  说明同一赋值现已配置该键；{lo,hi} 变量撞名的报错信息附带改名提示。
+- 实测（SIE-pm.dat 第一轮口径，RTX 4080 SUPER）：审计开销从 5.0×/候选降至 1.1×。
+- 新增 .dat 键 mag_trend_coef（默认 0 = 关闭，必须 ≥ 0；别名 MAG_TREND_COEF）：
+  单边放大率趋势先验，面向"疑有子结构"的纯宏观拟合。每个匹配像贡献
+  coef × max(0, |μ_pred| − |μ_obs|)——宏观模型欠预测放大率（|μ| 有加亮余量）时
+  罚为 0，超预测才线性罚。物理依据：紧凑子结构对像的净效应是抬高 |μ|（Σ|μ|），
+  故宏观应留出加亮空间。规则对宇称统一：正像 pred ≤ obs 免罚、负像 pred ≥ obs
+  免罚（即 |μ_pred| ≤ |μ_obs| 免罚，如 pred=−3/obs=−5 罚 0；pred=−7/obs=−5 罚
+  coef×2）。线性 hinge（非二次）不会在远离解时压过位置 χ²；与 abs_mag 取值无关
+  （恒按 |μ| 计算）。负系数会反向奖励超预测，validate 直接报 ERROR。建议配 B1 = 0。
+  作用域两种控制方式：
+  - fine_tuning 14 元组 per-round 覆盖（推荐）：每轮 B 后加一个 MTn，
+    (activate, algo1,A1,B1,MT1, algo2,A2,B2,MT2, algo3,perturb,A3,B3,MT3)；
+    宏观专用，MT1≥0、MT2=MT3=0（子结构轮须正面拟合放大率，MT2/MT3>0 仍运行但
+    发 fine_tuning_advisory 告警）。per-round 值在管线内覆盖独立键。
+  - 独立键 + 11 元组（兼容旧式）：仅第一轮生效，第二/三轮及胜者 headline 重打分、
+    verify、MCMC 自动剥离。普通（非 fine_tuning）运行则按独立键设置生效。
+- 实现：SceneComponent 新增 category_override 字段承载 Nl/Ns 后缀（OptProblem
+  穿透）；新增 micro_audit.audit_gate_chi2 固定口径帮助函数；
+  BatchedGPUObjective 新增 audit_gates 构造参数（MCMC 包装显式关闭）。
+
 V0.7.1 - fine_tuning 三轮分阶段优化（宏观 → 子结构 → 联合精修）
 
 - 新增 .dat 键 fine_tuning（默认缺省 = 关闭）：

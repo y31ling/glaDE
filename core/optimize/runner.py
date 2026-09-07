@@ -115,9 +115,10 @@ def optimize(cfg: GladeConfig,
             vectorized = True
             de_cfg.gpu_vectorized = True   # whole population in one batched CUDA pass
     if objective is None:
+        from ..micro_audit import auto_check_mode
         objective = Objective(
             problem, obs, loss_cfg, backend,
-            auto_check=bool(cfg.algorithm.get("auto_check", True)))
+            auto_check=auto_check_mode(cfg.algorithm))
     single_process = is_gpu or not isinstance(backend, str)
     if single_process:
         de_cfg.workers = 1   # GPU/torch and explicit-object backends run single-process
@@ -251,7 +252,7 @@ def calcimage(cfg: GladeConfig,
     scene = problem.make_scene(x)
     b = backend if not isinstance(backend, str) else make_backend(backend)
     images = b.compute_images(scene)
-    loss = float(point_source_loss(images, obs, loss_cfg))
+    loss = float(point_source_loss(images, obs, loss_cfg, scene=scene))
     de = DEResult(x=x, fun=loss, nit=0, converged=True, history=[])
     return OptResult(
         x=x, loss=loss, fitted=problem.decode(x), scene=scene,

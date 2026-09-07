@@ -400,6 +400,15 @@ SECONDARY_KEYS = (
 # reproduces glafic c2calc; legacy point-only behaviour = W_POS, W_FLUX only.
 WEIGHT_KEYS = ("W_POS", "W_FLUX", "W_TD", "W_EXT", "W_PRIOR")
 
+# V0.8 explicit cost function: a ``######``-fenced Python block assigning
+# ``Loss`` (the run) or ``Loss_1``..``Loss_3`` (a fine_tuning round). Values are
+# :class:`core.format.values.CodeBlock`; see core/optimize/costfn.py.
+LOSS_BLOCK_KEYS = ("Loss", "Loss_1", "Loss_2", "Loss_3")
+# legacy point-path loss coefficients: still honoured (and always exposed as
+# variables inside a Loss block) but no longer the loss DEFINITION when a
+# Loss block is present.
+LEGACY_LOSS_KEYS = ("LOSS_COEF_A", "LOSS_COEF_B", "LOSS_PENALTY_PL")
+
 ALGORITHM_KEYS = (
     # point-source optimizer selection: 'DE' (default) | 'BIPOP-CMA-ES' | 'jSO'
     "OPTIMIZER",
@@ -415,21 +424,42 @@ ALGORITHM_KEYS = (
     # (fp32 fields/triangle test + fp64 Newton refine), 32 = fp32.
     "gpu_precision",
     "LOSS_COEF_A", "LOSS_COEF_B", "LOSS_PENALTY_PL", "missing_img_penalty",
+    # V0.8 explicit cost function (fenced blocks, see LOSS_BLOCK_KEYS)
+    "Loss", "Loss_1", "Loss_2", "Loss_3",
+    # central-image rule (V0.7.3): with center_image_ignore (default True) the
+    # predicted image nearest the macro-lens centre is dropped only when its
+    # |mu| < ignore_center_mag (default 0.1); a brighter central image counts
+    # as a real extra image and the candidate fails the image-count check.
+    # False restores the unconditional lowest-|mu| drop at n_obs + 1.
+    # ignore_global_mag (default 0.0 = off) drops every predicted image with
+    # |mu| below it before any count logic; never applied to the micro-image
+    # audit's cluster roots.
+    "center_image_ignore", "ignore_center_mag", "ignore_global_mag",
+    # mag_trend_coef: one-sided |mu| headroom prior for macro-only fits —
+    # each matched image adds coef * max(0, |mu_pred| - |mu_obs|). Default 0
+    # (off). Under fine_tuning it applies to round 1 only.
+    "mag_trend_coef",
     # abs_mag: compare (and plot) magnifications by absolute value
     # (parity-insensitive); False = signed comparison.
     "abs_mag",
     # auto_check: micro-image audit + in-loop triggered Sigma|mu| (hidden key;
-    # True by default, False restores the pre-V0.7 behaviour bit-identically).
+    # True by default, False restores the pre-V0.7 behaviour bit-identically;
+    # 2 = audited with STRICT loss gates: a candidate is micro-solved only
+    # when its plain loss beats the previous generation's best AND its actual
+    # fixed-convention chi2 is <= 300 — no optimistic mag-term erasure).
     "auto_check",
     # fine_tuning: the staged macro -> substructure -> joint-polish pipeline.
-    # 11-tuple (activate, algo1, A1, B1, algo2, A2, B2, algo3, perturb, A3, B3)
-    # or the single literal False; see core/optimize/fine_tuning.py.
+    # V0.8 5-tuple (mode, algo1, algo2, algo3, perturb) with per-round losses
+    # given by Loss_1..Loss_3 blocks; the legacy 11/14-tuples with per-round
+    # A/B (and MT) coefficients are still accepted; see
+    # core/optimize/fine_tuning.py.
     "fine_tuning", "fine_tuning_top_k", "fine_tuning_diversity",
     "CONSTRAINT_SIGMA",
     "PENALTY_COEFFICIENT", "Draw_Graph", "draw_interval", "PRINT_INTERVAL",
     "COMPARE_GRAPH", "SHOW_2SIGMA", "OUTPUT_PREFIX", "glafic_verified",
     "MCMC_ENABLED", "MCMC_NWALKERS", "MCMC_NSTEPS", "MCMC_BURNIN", "MCMC_THIN",
     "MCMC_PERTURBATION", "MCMC_PROGRESS", "MCMC_WORKERS",
+    "MCMC_MOVES", "MCMC_INIT_COV",
 ) + WEIGHT_KEYS + SECONDARY_KEYS
 
 # Removed in V0.4.1: the MCMC prior is now always the DE {lower, upper} bounds,
@@ -444,6 +474,10 @@ DEPRECATED_KEYS = frozenset({
 # other algorithm knobs).
 SCALAR_ALIASES = {"lambda": "lambda_cosmo",
                   "MISSING_IMG_PENALTY": "missing_img_penalty",
+                  "MAG_TREND_COEF": "mag_trend_coef",
+                  "CENTER_IMAGE_IGNORE": "center_image_ignore",
+                  "IGNORE_CENTER_MAG": "ignore_center_mag",
+                  "IGNORE_GLOBAL_MAG": "ignore_global_mag",
                   "GPU_PRECISION": "gpu_precision",
                   "FINE_TUNING": "fine_tuning",
                   "FINE_TUNING_TOP_K": "fine_tuning_top_k",

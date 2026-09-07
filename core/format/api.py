@@ -6,14 +6,15 @@ from typing import Optional, Sequence
 
 from . import schema
 from .config import GladeConfig, apply_defaults, merge
-from .diagnostics import Issue
+from .diagnostics import ERROR, WARNING, Issue
 from .parser import parse_file, parse_text
-from .values import ParsedFile
+from .values import CodeBlock, ParsedFile
 
 
-def _unit_search_dirs(paths: Sequence[str]) -> list[str]:
-    """Where UnitSetting profiles are looked up: next to each selected .dat,
-    one level up (a run subfolder's InputFiles root), and ./InputFiles."""
+def workspace_dirs(paths: Sequence[str]) -> list[str]:
+    """Where per-workspace side files are looked up (UnitSetting profiles, the
+    cost-function preset registry): next to each selected .dat, one level up
+    (a run subfolder's InputFiles root), and ./InputFiles."""
     dirs: list[str] = []
     for p in paths:
         d = os.path.dirname(os.path.abspath(p))
@@ -39,7 +40,54 @@ def _resolve_units(parsed: Sequence[ParsedFile],
             break
     if name is None:
         return None, []
-    return resolve_profile(name, _unit_search_dirs(paths))
+    return resolve_profile(name, workspace_dirs(paths))
+
+
+def _resolve_loss(cfg: GladeConfig, paths: Sequence[str],
+                  issues: list[Issue]) -> None:
+    """V0.8 cost-function precedence (see core/optimize/costfn.py):
+    a ``Loss`` block in the files > explicit legacy keys (historical formula,
+    deprecation warning) > the registry's active preset (injected as the
+    ``Loss`` key and recorded in ``applied_defaults``) > the built-in legacy
+    formula (native path, nothing injected)."""
+    from .validate import is_extend_mode
+
+    mode = "extend" if is_extend_mode(cfg) else "point"
+    legacy_keys = schema.WEIGHT_KEYS if mode == "extend" else schema.LEGACY_LOSS_KEYS
+    explicit = [k for k in legacy_keys
+                if k in cfg.algorithm and k not in cfg.applied_defaults]
+    blk = cfg.algorithm.get("Loss")
+    if blk is not None:
+        cfg.loss_origin = blk.origin if isinstance(blk, CodeBlock) else "file"
+        if explicit:
+            issues.append(Issue(
+                WARNING, "loss_legacy_ignored",
+                f"{', '.join(explicit)}: with a ###### Loss block these legacy "
+                f"keys only act as variables inside the block (the block "
+                f"defines the loss)", source_file=cfg.provenance.get(explicit[0])))
+        return
+    if explicit:
+        cfg.loss_origin = "legacy-keys"
+        issues.append(Issue(
+            WARNING, "legacy_loss_keys",
+            f"{', '.join(explicit)} are legacy keys since V0.8: the loss is "
+            f"the historical formula with these coefficients. Define a "
+            f"###### Loss block (WebUI: Settings > Cost Function) to make "
+            f"the cost function explicit", source_file=cfg.provenance.get(explicit[0])))
+        return
+    from ..optimize import costfn
+    try:
+        block, name, _reg = costfn.resolve_active_loss(workspace_dirs(paths), mode)
+    except ValueError as exc:
+        issues.append(Issue(ERROR, "costfn_registry_bad", str(exc)))
+        return
+    if block is None:
+        cfg.loss_origin = (f"legacy formula (active preset '{name}' of {_reg})"
+                           if (name and _reg) else "legacy")
+        return
+    cfg.algorithm["Loss"] = block
+    cfg.loss_origin = block.origin
+    cfg.applied_defaults.append("Loss")
 
 
 def load_config(
@@ -72,6 +120,7 @@ def load_config(
     issues.extend(merge_issues)
     if with_defaults:
         apply_defaults(cfg)
+    _resolve_loss(cfg, paths, issues)
     issues.extend(validate(cfg, backend=backend))
     return cfg, issues
 
@@ -96,6 +145,7 @@ def lint_text(
     issues.extend(merge_issues)
     if with_defaults:
         apply_defaults(cfg)
+    _resolve_loss(cfg, real, issues)
     issues.extend(validate(cfg, backend=backend))
     return cfg, issues
 

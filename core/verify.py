@@ -16,7 +16,7 @@ from typing import Optional
 import numpy as np
 
 from .optimize.loss import LossConfig, ml_loss
-from .optimize.matching import match_images, select_images
+from .optimize.matching import assign_images, select_images
 from .optimize.scene import ObsData, Scene
 
 _NPAR = 7
@@ -144,19 +144,39 @@ def verify_with_glafic(scene: Scene, obs: ObsData, output_dir: str,
         report["warnings"].append(
             f"glafic found {len(images)} image(s); the result assumes {obs.n}")
 
-    sel = select_images(images, obs.n)
+    from .optimize.loss import scene_lens_center
+    protect = None
+    if auto_check and loss_cfg.ignore_global_mag > 0.0:
+        from .micro_audit import find_compact_perturbers
+        protect = [(p.x, p.y, p.r_trig_mas / 1000.0)
+                   for p in find_compact_perturbers(scene)] or None
+    allow_partial = loss_cfg.missing_img_penalty > 0.0
+    sel = select_images(images, obs.n, allow_partial=allow_partial,
+                        cfg=loss_cfg, lens_center=scene_lens_center(scene),
+                        protect=protect)
     if sel is None:
         report["warnings"].append(
             "glafic image count does not match the observations; "
             "cannot compute a comparable loss")
         return report
+    if not sel:                       # allow_partial with zero usable images
+        report["glafic_loss"] = float(obs.n * loss_cfg.missing_img_penalty)
+        report["warnings"].append(
+            "glafic produced no usable image; loss is the pure "
+            "missing-image penalty")
+        return report
 
     pred_pos = np.array([[im[0], im[1]] for im in sel], dtype=float)
     pred_mag = np.array([im[2] for im in sel], dtype=float)
-    matched_pos, mm, delta = match_images(obs.positions, pred_pos, pred_mag,
-                                          obs.center_offset)
-    gloss = float(ml_loss(delta, mm, obs.magnifications, obs.mag_errors,
-                          obs.pos_sigma_mas, loss_cfg))
+    matched_pos, mm, delta, obs_idx = assign_images(
+        obs.positions, pred_pos, pred_mag, obs.center_offset)
+    gloss = float(ml_loss(delta, mm,
+                          obs.magnifications[obs_idx],
+                          obs.mag_errors[obs_idx],
+                          obs.pos_sigma_mas[obs_idx], loss_cfg,
+                          pred_pos=matched_pos, obs=obs, obs_idx=obs_idx,
+                          scene=scene)
+                  + (obs.n - len(sel)) * loss_cfg.missing_img_penalty)
     report["glafic_loss"] = gloss
     report["glafic_max_delta_mas"] = float(np.max(delta))
 
@@ -168,7 +188,7 @@ def verify_with_glafic(scene: Scene, obs: ObsData, output_dir: str,
             from .micro_audit import micro_audit
             model_xy = matched_pos - np.asarray(obs.center_offset, dtype=float)
             audit = micro_audit(scene, obs, model_xy, mm,
-                                np.arange(obs.n), loss_cfg, output_dir)
+                                obs_idx, loss_cfg, output_dir)
             report["micro_audit"] = audit
             report["warnings"].extend(audit.get("warnings", []))
         except Exception as exc:  # noqa: BLE001 — verify must never raise

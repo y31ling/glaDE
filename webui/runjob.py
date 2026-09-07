@@ -85,6 +85,14 @@ def main(argv=None) -> int:
     # insensitive) via core.optimize.runner.normalize_algorithm.
     ap.add_argument("--optimizer", default=None)
     ap.add_argument("--force", action="store_true")
+    ap.add_argument("--seed-params", default=None, metavar="best_params.txt",
+                    help="start MCMC from this best-fit instead of the uniform "
+                         "prior (the 'wide box, seeded start' recipe: the box is "
+                         "a wall the chain never reaches, so a huge prior costs "
+                         "nothing but the start must be a real solution)")
+    ap.add_argument("--checkpoint", default=None, metavar="PATH",
+                    help="HDF5 chain checkpoint; resumed automatically if it "
+                         "exists (default: <out>/mcmc_chain.h5)")
     args = ap.parse_args(argv)
 
     os.makedirs(args.out, exist_ok=True)
@@ -129,6 +137,7 @@ def main(argv=None) -> int:
     errors = [i for i in issues if i.is_error]
     if cfg.applied_defaults:
         print(f"\n[defaults] {', '.join(sorted(cfg.applied_defaults))}", flush=True)
+    print(f"[loss] cost function: {getattr(cfg, 'loss_origin', 'legacy')}", flush=True)
     for w in (i for i in issues if not i.is_error):
         print(f"[warning] {w.message}", flush=True)
     if errors:
@@ -179,10 +188,21 @@ def main(argv=None) -> int:
     best_x = None
     de_result = None
 
-    # ---- point-source optimization (findimage / de+mcmc) ----
-    if args.mode in ("findimage", "de+mcmc"):
+    # mag_trend_coef is a round-1 (macro-only) search prior of the
+    # fine_tuning pipeline; every top-level consumer of a fine_tuning .dat —
+    # winner re-score, triptych, glafic verify, MCMC (including the
+    # MCMC-only rail, which samples the FULL model) — stays in the pure chi2
+    # convention. The round configs carry/strip the key themselves.
+    ft_spec = None
+    if args.mode in ("findimage", "de+mcmc", "mcmc"):
         from core.optimize.fine_tuning import resolve_fine_tuning
         ft_spec, _ft_errors, _ft_warns = resolve_fine_tuning(cfg)
+        if ft_spec is not None and loss_cfg.mag_trend_coef:
+            from dataclasses import replace
+            loss_cfg = replace(loss_cfg, mag_trend_coef=0.0)
+
+    # ---- point-source optimization (findimage / de+mcmc) ----
+    if args.mode in ("findimage", "de+mcmc"):
         if ft_spec is not None:
             de_result, best_x = _run_fine_tuning(args, cfg, obs, problem,
                                                  loss_cfg, ft_spec,
@@ -200,10 +220,15 @@ def main(argv=None) -> int:
                         f"GLADE {de_result.algorithm} result  loss={de_result.loss:.1f}",
                         os.path.join(args.out, "result.png"))
         write_status(triptych="result.png")
-        _verify(args, cfg, obs, loss_cfg, de_result.scene, de_result.loss, write_status)
+        _verify(args, cfg, obs, loss_cfg, de_result.scene, de_result.loss,
+                write_status, result=de_result,
+                suptitle=f"GLADE {de_result.algorithm} result  "
+                         f"loss={de_result.loss:.1f}")
 
     # ---- MCMC (de+mcmc / mcmc) ----
     if args.mode in ("de+mcmc", "mcmc"):
+        if best_x is None and args.seed_params:
+            best_x = _seed_from_params(args.seed_params, problem)
         _run_mcmc(args, cfg, obs, problem, loss_cfg, best_x, write_status)
 
     _hr("DONE")
@@ -539,8 +564,7 @@ def _extend_mcmc(args, cfg, base_dir, problem, best_x, write_status):
             fh.write(f"# GLADE extended-source MCMC  "
                      f"acceptance={res.acceptance_fraction:.4f}\n")
             for name, s in res.summary.items():
-                fh.write(f"{name} = {s['p50']:.10g}  "
-                         f"[{s['p16']:.10g}, {s['p84']:.10g}]\n")
+                fh.write(_mcmc_summary_line(name, s))
         _corner, _trace = plots.get("corner"), plots.get("trace")
         write_status(mcmc={"acceptance": res.acceptance_fraction,
                            "n_samples": int(res.samples.shape[0]),
@@ -622,9 +646,11 @@ def _run_de(args, cfg, obs, problem, loss_cfg):
 def _run_fine_tuning(args, cfg, obs, problem, loss_cfg, spec, write_status):
     """The fine_tuning pipeline: macro -> substructure -> joint polish.
 
-    Per-stage deliverables (best_params.txt + pinned glade_output .dat, both
-    pure Python) go into ft_* subdirs as each stage completes -- BEFORE any
-    glafic figure/verify can abort the C binding. The winner then flows through
+    Per-stage deliverables go into ft_* subdirs as each stage completes:
+    best_params.txt + pinned glade_output .dat first (both pure Python, safe
+    on disk BEFORE any glafic C-binding call), then the stage's own result.png
+    triptych (best-effort, same renderer as the final figure). The winner then
+    flows through
     the normal post-run machinery (triptych / verify / MCMC) unchanged; its
     loss is re-scored under the .dat's OWN ``LOSS_COEF_A/B`` so the top-level
     outputs (status/best_params/triptych/verify) compare like a normal run
@@ -640,8 +666,10 @@ def _run_fine_tuning(args, cfg, obs, problem, loss_cfg, spec, write_status):
     from core.optimize.fine_tuning import run_fine_tuning
 
     algos = " / ".join(r.algorithm for r in spec.rounds)
-    _hr(f"Fine-tuning · 3 rounds ({algos}) · top_k={spec.top_k} · "
-        f"backend={args.backend}")
+    r2_kind = ("solo per substructure" if spec.mode == 2
+               else "joint substructure")
+    _hr(f"Fine-tuning · 3 rounds ({algos}) · mode={spec.mode} "
+        f"({r2_kind}) · top_k={spec.top_k} · backend={args.backend}")
     if args.optimizer:
         print(f"  [note] --optimizer {args.optimizer} is ignored: fine_tuning "
               f"picks each round's algorithm from the .dat tuple", flush=True)
@@ -650,7 +678,8 @@ def _run_fine_tuning(args, cfg, obs, problem, loss_cfg, spec, write_status):
               "fine_tuning (each round searches a different sub-space)",
               flush=True)
     t0 = time.time()
-    ft_status = {"top_k": spec.top_k, "perturb": spec.perturb, "stages": []}
+    ft_status = {"mode": spec.mode, "top_k": spec.top_k,
+                 "perturb": spec.perturb, "stages": []}
 
     def on_iter(it, pop, best, energies):
         if it <= 2 or it % 5 == 0:
@@ -672,10 +701,16 @@ def _run_fine_tuning(args, cfg, obs, problem, loss_cfg, spec, write_status):
             write_glade_output(result, stage_dir)
         except Exception as exc:  # noqa: BLE001
             print(f"  [warn] {sub} glade_output export failed: {exc}", flush=True)
-        ft_status["stages"].append({"stage": stage, "chain": chain,
-                                    "loss": float(result.loss),
-                                    "algorithm": result.algorithm,
-                                    "dir": os.path.basename(stage_dir)})
+        entry = {"stage": stage, "chain": chain,
+                 "loss": float(result.loss),
+                 "algorithm": result.algorithm,
+                 "dir": os.path.basename(stage_dir)}
+        if _write_triptych(args, result, obs,
+                           f"fine_tuning {sub}  {result.algorithm}  "
+                           f"loss={result.loss:.1f}",
+                           os.path.join(stage_dir, "result.png")):
+            entry["triptych"] = "result.png"
+        ft_status["stages"].append(entry)
         write_status(fine_tuning=ft_status)
 
     ft = run_fine_tuning(cfg, backend=args.backend, spec=spec,
@@ -700,9 +735,31 @@ def _run_fine_tuning(args, cfg, obs, problem, loss_cfg, spec, write_status):
     try:
         from core.optimize.backends import make_backend
         from core.optimize.objective import point_source_loss
-        images = make_backend(args.backend).compute_images(result.scene)
+        b = make_backend(args.backend)
+        images = b.compute_images(result.scene)
         round_loss = float(result.loss)
-        result.loss = float(point_source_loss(images, obs, loss_cfg))
+        # audited convention when auto_check is on (matching the in-loop and
+        # incumbent scoring) — a plain re-score could hand a micro-image fake
+        # an unaudited discount right at the headline number.
+        new_loss = None
+        if bool(cfg.algorithm.get("auto_check", True)):
+            try:
+                from core.micro_audit import (checked_point_source_loss,
+                                              find_compact_perturbers,
+                                              make_binary_solver,
+                                              make_binding_solver)
+                if find_compact_perturbers(result.scene):
+                    solver = (make_binding_solver(b._m)
+                              if getattr(b, "_m", None) is not None
+                              else make_binary_solver(args.out))
+                    if solver is not None:
+                        new_loss = float(checked_point_source_loss(
+                            images, obs, loss_cfg, result.scene, solver))
+            except Exception:  # noqa: BLE001 — fall back to the plain loss
+                new_loss = None
+        result.loss = (new_loss if new_loss is not None
+                       else float(point_source_loss(images, obs, loss_cfg,
+                                                    scene=result.scene)))
         if abs(round_loss - result.loss) > 1e-9:
             print(f"  winner loss {round_loss:.6g} (round-3 A/B) -> "
                   f"{result.loss:.6g} in the .dat's LOSS_COEF convention",
@@ -737,6 +794,82 @@ def _run_fine_tuning(args, cfg, obs, problem, loss_cfg, spec, write_status):
     return result, np.asarray(best_x, dtype=float)
 
 
+def _seed_from_params(path, problem):
+    """Read a ``best_params.txt`` into a search-space vector for this problem.
+
+    The file stores decoded values (``sers1.mass = 1.9e+10``) while the search
+    space is log10 for mass-like dims, so each entry is re-encoded rather than
+    copied. Dims the file does not mention keep the centre of their box; a
+    missing name is reported rather than silently defaulted, because a seed that
+    is quietly wrong looks exactly like a converged chain in the wrong basin. A
+    value outside its own box is reported for the same reason -- it is clipped to
+    fit, and a clipped seed is a different model than the file describes.
+    """
+    import numpy as np
+    vals = {}
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            try:
+                vals[k.strip()] = float(v.strip())
+            except ValueError:
+                continue
+
+    x, missing, clipped = [], [], []
+    for d in problem.dims:
+        if d.label in vals:
+            v = vals[d.label]
+            if d.log:
+                if v <= 0:
+                    raise ValueError(f"{path}: {d.label} = {v} is not positive but "
+                                     f"the dim is sampled in log10")
+                v = np.log10(v)
+            if not (d.lo <= v <= d.hi):
+                clipped.append((d.label, v, d.lo, d.hi))
+            x.append(min(max(v, d.lo), d.hi))
+        else:
+            missing.append(d.label)
+            x.append(0.5 * (d.lo + d.hi))
+    extra = sorted(set(vals) - {d.label for d in problem.dims})
+    print(f"  seed: {path}  ({len(problem.dims)-len(missing)}/{len(problem.dims)} "
+          f"dims matched)", flush=True)
+    if missing:
+        print(f"  [warn] no seed value for {missing}; using box centres", flush=True)
+    if extra:
+        print(f"  [warn] seed file has names this config does not: {extra}", flush=True)
+    if clipped:
+        # Silent clipping is how m22 turned a loss of 148.06 into a model with no
+        # solution: nfw-nfw-mi records sers2.pa = -45, the box is [0, 180)
+        # because PA is degenerate mod 180, and clipping to 0 is a 45 degree
+        # error rather than the wrap that -45 actually means. Anything landing
+        # here is a seed that does not mean what the file says.
+        for nm, v, lo, hi in clipped:
+            print(f"  [warn] seed {nm} = {v:.6g} is outside its box "
+                  f"[{lo:.6g}, {hi:.6g}] and was CLIPPED -- the seeded model is "
+                  f"not the one the file describes", flush=True)
+    return np.asarray(x, dtype=float)
+
+
+def _mcmc_summary_line(name, s, extra: str = "") -> str:
+    """One ``mcmc_summary.txt`` row.
+
+    Mass-like dimensions are *sampled in log10* (see OptProblem.Dim.log), so the
+    percentiles are dex. Saying so on the line -- and repeating the median in
+    Msun -- is the difference between a summary that reads as a mass of 12 and
+    one that reads as 1.1e+12; the corner plot already labels these axes
+    ``log10(...)`` and the console echoes the linear value.
+    """
+    if "p50_linear" in s:
+        return (f"log10({name}) = {s['p50']:.10g}  "
+                f"[{s['p16']:.10g}, {s['p84']:.10g}]{extra}"
+                f"   # {name} = {s['p50_linear']:.6g}\n")
+    return (f"{name} = {s['p50']:.10g}  "
+            f"[{s['p16']:.10g}, {s['p84']:.10g}]{extra}\n")
+
+
 def _run_mcmc(args, cfg, obs, problem, loss_cfg, best_x, write_status):
     import numpy as np
     from core.mcmc import MCMCConfig, plot_mcmc, run_mcmc
@@ -751,11 +884,14 @@ def _run_mcmc(args, cfg, obs, problem, loss_cfg, best_x, write_status):
               f"elapsed {time.time()-t0:.0f}s", flush=True)
 
     seeded = best_x is not None
+    how = ("seeded from " + ("--seed-params" if args.seed_params else "DE best")
+           if seeded else "uniform prior init")
+    ckpt = args.checkpoint or os.path.join(args.out, "mcmc_chain.h5")
     print(f"  walkers={max(mcfg.nwalkers, 2*problem.ndim+2)}  steps={mcfg.nsteps}  "
-          f"burnin={mcfg.burnin}  {'(seeded from DE best)' if seeded else '(uniform prior init)'}",
-          flush=True)
+          f"burnin={mcfg.burnin}  ({how})", flush=True)
+    print(f"  checkpoint: {ckpt}", flush=True)
     res = run_mcmc(problem, obs, loss_cfg, backend=args.backend, best_x=best_x,
-                   mcmc_cfg=mcfg, on_step=on_step)
+                   mcmc_cfg=mcfg, on_step=on_step, checkpoint=ckpt)
     print(f"\n  acceptance = {res.acceptance_fraction:.3f}   "
           f"samples = {res.samples.shape[0]}   ({time.time()-t0:.0f}s)", flush=True)
     print("  posterior (16/50/84 percentiles):", flush=True)
@@ -781,12 +917,41 @@ def _run_mcmc(args, cfg, obs, problem, loss_cfg, best_x, write_status):
         _write_triptych(args, med_result, obs, "MCMC posterior-median model",
                         os.path.join(args.out, "result.png"))
         write_status(triptych="result.png")
-        _verify(args, cfg, obs, loss_cfg, problem.make_scene(median), None, write_status)
+        _verify(args, cfg, obs, loss_cfg, problem.make_scene(median), None,
+                write_status, result=med_result,
+                suptitle="MCMC posterior-median model")
+
+    # The raw chain is the deliverable: percentiles alone cannot give tau, ESS,
+    # R-hat, or tell a converged mode from a plateau. Keep it next to the
+    # checkpoint so a mirrored run directory carries everything.
+    np.save(os.path.join(args.out, "mcmc_chain.npy"), res.chain)
+    tau = None
+    try:
+        import emcee
+        # tol=0 returns an estimate even when the chain is too short for
+        # emcee's own reliability test -- which is the interesting case here.
+        tau = emcee.autocorr.integrated_time(res.chain, tol=0)
+    except Exception as exc:                                   # noqa: BLE001
+        print(f"  [warn] autocorrelation estimate failed: {exc}", flush=True)
+    if tau is not None:
+        n_steps = res.chain.shape[0]
+        n_w = res.chain.shape[1]
+        ess = n_steps * n_w / np.maximum(tau, 1e-12)
+        print(f"  tau: max={np.max(tau):.1f} steps  median={np.median(tau):.1f}   "
+              f"chain={n_steps} steps ({n_steps/np.max(tau):.1f} tau)", flush=True)
+        print(f"  ESS: min={np.min(ess):.0f}  median={np.median(ess):.0f}", flush=True)
+        np.save(os.path.join(args.out, "mcmc_tau.npy"), tau)
 
     with open(os.path.join(args.out, "mcmc_summary.txt"), "w", encoding="utf-8") as fh:
         fh.write(f"# GLADE MCMC  backend={args.backend}  acceptance={res.acceptance_fraction:.4f}\n")
-        for name, s in res.summary.items():
-            fh.write(f"{name} = {s['p50']:.10g}  [{s['p16']:.10g}, {s['p84']:.10g}]\n")
+        fh.write(f"# chain {res.chain.shape} (steps, walkers, dims)  "
+                 f"burnin={res.burnin}  seed={'yes' if seeded else 'no'}\n")
+        if tau is not None:
+            fh.write(f"# tau max={np.max(tau):.2f} median={np.median(tau):.2f}  "
+                     f"ESS min={np.min(ess):.0f}\n")
+        for i, (name, s) in enumerate(res.summary.items()):
+            extra = f"  tau={tau[i]:.1f}" if tau is not None else ""
+            fh.write(_mcmc_summary_line(name, s, extra))
     _c, _t = plots.get("corner"), plots.get("trace")
     write_status(mcmc={"acceptance": res.acceptance_fraction,
                        "n_samples": int(res.samples.shape[0]),
@@ -795,7 +960,8 @@ def _run_mcmc(args, cfg, obs, problem, loss_cfg, best_x, write_status):
                        "summary": res.summary})
 
 
-def _verify(args, cfg, obs, loss_cfg, scene, opt_loss, write_status):
+def _verify(args, cfg, obs, loss_cfg, scene, opt_loss, write_status,
+            result=None, suptitle=None):
     if not bool(cfg.algorithm.get("glafic_verified", True)):
         return
     _hr("Independent verification (glafic binary)")
@@ -835,6 +1001,24 @@ def _verify(args, cfg, obs, loss_cfg, scene, opt_loss, write_status):
                   "unresolved micro-image cluster — this fit is NOT physical "
                   "(see the micro-audit warnings above).", flush=True)
 
+        # the result figure must show the REAL observables: re-render the
+        # triptych with the audited cluster Sigma|mu| magnifications and the
+        # physical loss whenever the audit resolved a micro-image cluster
+        if result is not None and any(
+                int(e.get("n_micro") or 1) > 1
+                for e in audit.get("per_image", [])):
+            title = suptitle or "GLADE result"
+            if pl is not None:
+                tag = ("FAKE SOLUTION — " if audit.get("fake_solution")
+                       else "micro-audit: ")
+                title = (f"{title}   ·   {tag}physical loss={float(pl):.1f} "
+                         f"(Σ|μ| of micro-images)")
+            _write_triptych(args, result, obs, title,
+                            os.path.join(args.out, "result.png"),
+                            micro_audit=audit)
+            print("  re-rendered result.png with the audited cluster Σ|μ| "
+                  "and physical loss", flush=True)
+
     # scipy-exact ground truth (engine-independent; glafic@1e-5 Sersic is only
     # Romberg-tolerance accurate, so this is the authoritative check)
     from core.verify import reference_check
@@ -859,14 +1043,16 @@ def _verify(args, cfg, obs, loss_cfg, scene, opt_loss, write_status):
         pass
 
 
-def _write_triptych(args, result, obs, suptitle, out):
+def _write_triptych(args, result, obs, suptitle, out, micro_audit=None):
     try:
         from core.report import make_triptych
         make_triptych(result, obs, output_file=out, backend=args.backend,
-                      suptitle=suptitle)
+                      suptitle=suptitle, micro_audit=micro_audit)
         print(f"  wrote {out}", flush=True)
+        return True
     except Exception as exc:  # noqa: BLE001
         print(f"  [warn] triptych failed: {exc}", flush=True)
+        return False
 
 
 def _write_glade_output(args, result) -> None:
@@ -951,7 +1137,8 @@ def _run_calcimage(args, cfg, write_status) -> int:
     _write_triptych(args, result, obs, f"GLADE calcimage  loss={result.loss:.1f}",
                     os.path.join(args.out, "result.png"))
     write_status(triptych="result.png")
-    _verify(args, cfg, obs, loss_cfg, result.scene, result.loss, write_status)
+    _verify(args, cfg, obs, loss_cfg, result.scene, result.loss, write_status,
+            result=result, suptitle=f"GLADE calcimage  loss={result.loss:.1f}")
 
     _hr("DONE")
     write_status(state="done")
@@ -1065,12 +1252,14 @@ def _read_glafic_chi2(path: str):
 def _amoeba_figure(args, cfg, run_dir, prefix, images, chi2, write_status):
     """Render the standard triptych from glafic's amoeba outputs (point + crit)."""
     import numpy as np
+    from core.optimize.loss import LossConfig
     from core.optimize.matching import match_images, select_images
     from core.optimize.scene import build_obs
     from core.plot import plot_triptych, read_critical_curves
 
     obs = build_obs(cfg)
-    sel = select_images(images, obs.n) if images else None
+    sel = (select_images(images, obs.n, cfg=LossConfig.from_cfg(cfg))
+           if images else None)
     if sel is None:
         print(f"  [warn] glafic found {0 if not images else len(images)} image(s) "
               f"(expected {obs.n}); skipping the result figure.", flush=True)

@@ -11,7 +11,7 @@ from typing import Optional
 from . import schema
 from .config import GladeConfig
 from .diagnostics import ERROR, WARNING, Issue
-from .values import Bounds, Component, Fixed, Ref, SharedBounds, Unfilled
+from .values import Bounds, CodeBlock, Component, Fixed, Ref, SharedBounds, Unfilled
 
 
 def _check_unfilled_scalars(cfg: GladeConfig, issues: list[Issue]) -> None:
@@ -82,6 +82,50 @@ def _check_user_vars(cfg: GladeConfig, issues: list[Issue]) -> None:
             f"variable '{name}' = {{lo, hi}} is defined but never referenced "
             f"by a component; it is ignored (no search dimension)",
             source_file=cfg.provenance.get(name)))
+
+
+def _check_loss_blocks(cfg: GladeConfig, issues: list[Issue]) -> None:
+    """V0.8 ``Loss`` / ``Loss_n`` values must be fenced blocks that compile
+    and evaluate on synthetic data; a round block without fine_tuning warns."""
+    present = [k for k in schema.LOSS_BLOCK_KEYS if cfg.algorithm.get(k) is not None]
+    if not present:
+        return
+    from ..optimize import costfn
+    mode = "extend" if is_extend_mode(cfg) else "point"
+    pos = cfg.obs.get("obs_positions_mas_list")
+    n_img = len(pos) if isinstance(pos, (list, tuple)) and pos else 4
+    ft = cfg.algorithm.get("fine_tuning")
+    ft_present = ft is not None and ft is not False and ft != 0
+    # the file's model-parameter variables (anfw1_c, source_x, ...), so a
+    # block that prices a parameter validates against THIS file's names
+    model = costfn.config_model(cfg)
+    for key in present:
+        v = cfg.algorithm[key]
+        src = cfg.provenance.get(key)
+        if not isinstance(v, CodeBlock):
+            hint = (" — if this was one of your own variables in an older "
+                    ".dat, rename it: Loss / Loss_1 / Loss_2 / Loss_3 are "
+                    "reserved since V0.8")
+            issues.append(Issue(
+                ERROR, "bad_loss",
+                f"{key} = {v!r}: the cost function must be a ###### fenced "
+                f"Python block assigning {key} (Settings > Cost Function in "
+                f"the WebUI)" + hint, source_file=src))
+            continue
+        try:
+            costfn.dry_run(v, mode, n_img, model=model)
+        except costfn.LossEvalError as exc:
+            where = f" (block line {exc.line})" if exc.line else ""
+            lineno = (v.lineno + exc.line) if (v.lineno and exc.line) else v.lineno
+            issues.append(Issue(
+                ERROR, "bad_loss", f"{key} block{where}: {exc}",
+                source_file=src, lineno=lineno))
+        if key != "Loss" and not ft_present:
+            issues.append(Issue(
+                WARNING, "loss_round_unused",
+                f"{key} defines a fine_tuning round-{key[-1]} cost function "
+                f"but there is no fine_tuning key; it has no effect",
+                source_file=src, lineno=v.lineno))
 
 
 def is_extend_mode(cfg: GladeConfig) -> bool:
@@ -287,6 +331,7 @@ def validate(cfg: GladeConfig, backend: Optional[str] = None) -> list[Issue]:
     _check_unfilled_scalars(cfg, issues)
     _check_obs(cfg, issues)
     _check_user_vars(cfg, issues)
+    _check_loss_blocks(cfg, issues)
 
     known_scalars = frozenset(cfg.all_scalars())
     distinct_z: set = set()
@@ -328,6 +373,58 @@ def validate(cfg: GladeConfig, backend: Optional[str] = None) -> list[Issue]:
                     f"OPTIMIZER = {opt!r} is point-source only; "
                     f"extended-source (FITS) runs use DE"))
 
+    # mag_trend_coef: a NEGATIVE coefficient would invert the hinge and
+    # actively reward over-predicted magnifications — reject it loudly.
+    mt = cfg.algorithm.get("mag_trend_coef")
+    if mt is not None and (not isinstance(mt, (int, float))
+                           or isinstance(mt, bool)
+                           or not math.isfinite(float(mt)) or float(mt) < 0.0):
+        hint = (" — if this was one of your own {lo, hi} variables in an "
+                "older .dat, rename it: mag_trend_coef is reserved since "
+                "V0.7.2" if isinstance(mt, Bounds) else "")
+        issues.append(Issue(
+            ERROR, "bad_mag_trend_coef",
+            f"mag_trend_coef = {mt!r}: expected a finite number >= 0 "
+            f"(0 disables the one-sided magnification-trend prior)" + hint))
+
+    # V0.7.3 central-image keys: a {lo, hi} value would crash LossConfig
+    # parsing with a raw TypeError, and a NEGATIVE ignore_center_mag disables
+    # BOTH the conditional and the legacy central-image drop (every n_obs + 1
+    # candidate rejected) — reject both loudly instead.
+    for key in ("ignore_center_mag", "ignore_global_mag"):
+        v = cfg.algorithm.get(key)
+        if v is not None and (not isinstance(v, (int, float))
+                              or isinstance(v, bool)
+                              or not math.isfinite(float(v)) or float(v) < 0.0):
+            hint = (f" — if this was one of your own {{lo, hi}} variables in "
+                    f"an older .dat, rename it: {key} is reserved since "
+                    f"V0.7.3" if isinstance(v, Bounds) else "")
+            issues.append(Issue(
+                ERROR, f"bad_{key}",
+                f"{key} = {v!r}: expected a finite number >= 0 "
+                f"(a |mu| threshold; 0 disables the cut)" + hint))
+    cie = cfg.algorithm.get("center_image_ignore")
+    if cie is not None and not isinstance(cie, bool) and cie not in (0, 1):
+        issues.append(Issue(
+            ERROR, "bad_center_image_ignore",
+            f"center_image_ignore = {cie!r}: expected True/False "
+            f"(True = conditional central-image drop, False = the "
+            f"pre-V0.7.3 unconditional lowest-|mu| drop)"))
+
+    # auto_check: bool or 0/1/2 — 2 (V0.7.3) selects the STRICT in-loop audit
+    # gates (actual loss must beat the previous generation's best AND the
+    # actual fixed-convention chi2 must be within the gate). Anything else
+    # (a string, a {lo, hi} bounds value, 3, ...) would silently coerce to
+    # plain True via bool() — reject it loudly instead.
+    ac = cfg.algorithm.get("auto_check")
+    if ac is not None and not isinstance(ac, bool) and ac not in (0, 1, 2):
+        issues.append(Issue(
+            ERROR, "bad_auto_check",
+            f"auto_check = {ac!r}: expected True/False or 0/1/2 "
+            f"(2 = audited with strict gates: only a candidate better than "
+            f"the previous generation's best with fixed-convention chi2 "
+            f"<= 300 is micro-solved)"))
+
     # fine_tuning: format errors are ERRORs; a requested activation whose
     # precondition fails (no substructure, extend mode, ...) only WARNs -- the
     # run then proceeds as a normal single optimization (documented fallback).
@@ -337,7 +434,12 @@ def validate(cfg: GladeConfig, backend: Optional[str] = None) -> list[Issue]:
         _spec, ft_errors, ft_warnings = resolve_fine_tuning(cfg)
         for msg in ft_errors:
             issues.append(Issue(ERROR, "bad_fine_tuning", msg))
+        # spec is None only when a precondition FAILED (fallback to a normal
+        # run); a non-None spec still emitting warnings means the pipeline is
+        # active and these are advisories (e.g. a round-2/3 mag_trend_coef).
+        wcode = ("fine_tuning_inactive" if _spec is None
+                 else "fine_tuning_advisory")
         for msg in ft_warnings:
-            issues.append(Issue(WARNING, "fine_tuning_inactive", msg))
+            issues.append(Issue(WARNING, wcode, msg))
 
     return issues

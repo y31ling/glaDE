@@ -1,6 +1,6 @@
 # GLADE User Manual
 
-**Version V0.6.0 · for the local Linux/WSL2 installation · 2026-07**
+**Version V0.8.0-Crave · for the local Linux/WSL2 installation · 2026-09**
 
 GLADE (*Gravitational Lensing Analysis and Differential Evolution*) is a workbench for
 strong-gravitational-lens modelling. It wraps a modified build of Masamune Oguri's
@@ -537,7 +537,7 @@ The groups (V0.6.0):
 | `Lens` | `Sersic`, `SIE`, `power-law`, `Hernquist`, `Einasto`, `perturbation (shear)`, `Gaussian` (gaupot), `ahern`, `clus3`, `mpole`, `crline`, `gals` — all marked `# GPU-supported` |
 | `Sub-structure` | `point-mass`, `NFW`, `gNFW`, `tNFW`, `analytic NFW`, `King`, `p-jaffe`, `acnfw` |
 | `Extend Source` | `Sersic (extend)`, `Gaussian (extend)`, `top-hat (extend)`, `Moffat (extend)`, `Jaffe (extend)` — CPU-oriented extended-source profiles, require `extended_file` |
-| `Algorithm parameters` | `DE-CPU`, `DE-GPU` (adds `gpu_precision`, drops `DE_WORKERS`), `DE-Extend (CPU)` (the `W_*` chi² weights) |
+| `Algorithm parameters` | `DE-CPU`, `DE-GPU` (adds `gpu_precision`, drops `DE_WORKERS`), `DE-Extend (CPU)`. Since V0.8 these snippets end with a `###### Loss` block carrying the workspace's active cost-function preset (§7.2.1) instead of the `LOSS_COEF_*` / `W_*` keys. |
 | `MCMC` | `MCMC-GeneralConfig` |
 
 "Lens" vs "Sub-structure" is an *authoring convenience* — both insert the same kind
@@ -568,6 +568,26 @@ carry an extra "verify order vs glafic docs" comment.
   representative midpoints; only one point source is carried over; **the current
   Clave scene is replaced without confirmation**.
 
+### 5.3.6 The Settings dialog (⚙, V0.8)
+
+The editor toolbar's old "Unit setting" icon now opens a **Settings** dialog with a
+page list down the left. Both dialog edges and the column splitters are draggable
+and the geometry is remembered in the browser:
+
+- **Unit Setting** — the existing unit-profile form, unchanged (§6.10).
+- **Cost Function** (V0.8) — writes the `.dat`'s `###### Loss` block (§7.2.1). The
+  upper pane is a read-only reference of every built-in variable in the UI language;
+  below it is a code editor with completion and inline error markers; on the right is
+  the preset list (click to load, ＋ new, ↺ restore built-ins, 🗑 delete, tagged
+  "built-in" and "● active"). The **Apply as** selector at the top picks `Loss` /
+  `Loss_1` / `Loss_2` / `Loss_3` (the last three are the `fine_tuning` rounds), next
+  to badges showing the open file's mode (point/extend) and image count.
+  **Validate** dry-runs the formula and answers `OK: Loss = …` or marks the failing
+  line; **Save** stores the preset, activates it for that mode, and inserts (or
+  replaces) the fenced block in the open `.dat` — through the editor's own edit API,
+  so undo history and the dirty flag survive. With no file open it only saves the
+  preset. Presets live in `InputFiles/.cost_functions.json`.
+
 ## 5.4 The Clave tab
 
 Clave is an interactive **point-source lens calculator**: put lenses and sources on a
@@ -589,7 +609,8 @@ is **always light-themed**, even when the surrounding WebUI is dark.
 
 `CLAVE` logo · subtitle · **CPU/GPU switch** with a status badge (`CUDA` = GPU ready,
 with the GPU name in the tooltip; `CPU` = Rhongomyniad present but no CUDA device;
-`N/A` = Rhongomyniad not importable, toggle disabled) · status dot/text (`就绪` /
+`N/A` = Rhongomyniad not importable, toggle disabled) · **gear button ⚙** (resolution
+settings, see §5.4.6, since V0.7.3) · status dot/text (`就绪` /
 `Ready`, `计算中...` / `Computing...`, `完成` / `Done`) · `中/EN` · mode button
 **`实时模式` / `Realtime Mode`** ⇄ **`稳定模式` / `Stable Mode`**.
 
@@ -638,11 +659,15 @@ with the GPU name in the tooltip; `CPU` = Rhongomyniad present but no CUDA devic
 
 Once the scene has at least one lens and one source, a read-only
 **`像 Images (n)` / `Images (n)`** section lists every image: `★j  x=…″ y=…″ μ=…`
-(labelled per source when there are several). Time delays are computed but shown only
-in the export. `导出数据` / `Export Data` downloads `clave_export.txt` — a
-glafic-flavoured text file with the lens/source lines and an image table
-(x, y, μ, time delay). The export is one-way (Clave cannot re-import it); scenes are
-not persisted across reloads.
+(labelled per source when there are several). **`导出到 GLADE` / `Export to GLADE`**
+(since V0.6.1) renders the scene as a **legal glade `.dat`**: every parameter locked
+to its scene value, the obs block auto-generated from the computed images (the error
+columns are placeholders — replace them with real measurement uncertainties before
+fitting), and the grid keys `pix_poi`/`maxlev` taken from the current resolution
+settings (§5.4.6). The file is saved into the GLADE workspace
+(`clave_YYYYMMDD_HHMMSS.dat`; standalone runs without the WebUI file API fall back to
+a browser download), and the full validation pipeline runs before export — failures
+show up as a toast. The scene itself is not persisted across reloads.
 
 ### 5.4.5 GPU mode notes
 
@@ -655,6 +680,28 @@ search box (± max(0.4″, 2 × scene extent)) are not found — relevant for
 wide-separation configurations. If the compiled glafic module is missing, CPU mode
 serves **mock** images (status shows `Mock mode`) — placeholder geometry, meaningless
 numbers.
+
+### 5.4.6 Resolution settings (⚙, V0.7.3)
+
+The gear button right of the CPU/GPU switch opens a settings dialog (the left-hand
+page list currently has a single **Resolution** page):
+
+- **Auto (default)**: keeps the existing behaviour — `pix_poi` adapts to the field of
+  view (CPU: FOV/6 clamped to 0.02–0.15″; GPU slightly coarser) and `maxlev = 5`.
+  Fully-auto requests are bit-identical to the pre-settings code path.
+- **Manual `pix_poi`**: untick "Auto" to set the initial point-source grid spacing
+  (arcsec) directly; switching to manual pre-fills the last effective auto value.
+- **`maxlev` (1–8)**: number of adaptive refinement levels. The finest effective grid
+  `dp = pix_poi / 2^(maxlev−1)` is shown live in the dialog (close image pairs need
+  dp finer than their separation).
+- The dialog also shows the values the **last run actually used** (echoed back by the
+  server after clamping). Manual values are clamped to a safe range: finest effective
+  grid ≤ 4096×4096, initial grid ≤ 1024×1024, maxlev ≤ 8 — glafic's per-level lookup
+  tables grow with the finest grid, and an unclamped few-mas initial grid at maxlev 8
+  was measured to allocate over 7 GiB.
+- Settings persist in browser `localStorage` (key `clave_settings`); **Apply**
+  recomputes immediately, and **exported `.dat` files** (§5.4.4) use the same
+  effective values.
 
 ---
 
@@ -948,7 +995,9 @@ trivial to swap lens hypotheses against the same data.
 ## 6.9 Complete key reference
 
 Aliases: `lambda` → `lambda_cosmo`, `MISSING_IMG_PENALTY` → `missing_img_penalty`,
-`GPU_PRECISION` → `gpu_precision`. "Default" = value applied (after confirmation)
+`GPU_PRECISION` → `gpu_precision`, `CENTER_IMAGE_IGNORE` → `center_image_ignore`,
+`IGNORE_CENTER_MAG` → `ignore_center_mag`, `IGNORE_GLOBAL_MAG` →
+`ignore_global_mag`. "Default" = value applied (after confirmation)
 when the key is absent.
 
 **Cosmology & field**
@@ -989,21 +1038,27 @@ per image), `obs_parity_list` (default 0).
 | `EARLY_STOPPING` | True | stop when the best loss stagnates |
 | `EARLY_STOP_PATIENCE` | 30 | consecutive within-tolerance generations required to stop |
 
-**Loss (point path)** — `Y = LOSS_COEF_A·χ²_pos + LOSS_COEF_B·χ²_mag + penalty` (§7.2)
+**Loss (point path)** — the default formula is `Y = LOSS_COEF_A·χ²_pos + LOSS_COEF_B·χ²_mag + penalty`; since V0.8 a `###### Loss` block can replace it outright (§7.2, §7.2.1)
 
 | key | default | meaning |
 |---|---|---|
 | `LOSS_COEF_A` | 4 | weight of the position χ² |
 | `LOSS_COEF_B` | 1 | weight of the magnification χ² |
 | `LOSS_PENALTY_PL` | 10000 | extra linear penalty per image whose position residual exceeds its 1σ |
+| `Loss`, `Loss_1`, `Loss_2`, `Loss_3` | absent | **not ordinary keys** but V0.8 `######` fenced code blocks (§7.2.1). `Loss` defines the whole run's cost function; `Loss_1`/`Loss_2`/`Loss_3` apply to `fine_tuning` rounds 1/2/3. A block overrides the three legacy keys above (which remain readable as variables inside it). All four names are reserved since V0.8 — an older `.dat` using them as custom variables must rename them. |
+| `mag_trend_coef` | 0.0 | one-sided \|μ\| headroom prior (V0.7.2): `coef · Σ max(0, \|μ_pred\| − \|μ_obs\|)` — it punishes predicting *brighter* than observed and is free in the other direction. Must be a finite number ≥ 0; 0 = off (bit-identical). It is a **macro** prior: under `fine_tuning` it applies to round 1 only (the 14-tuple can set it per round). Alias `MAG_TREND_COEF`. |
 | `missing_img_penalty` | 0.0 | per-missing-image penalty. 0 = a candidate producing fewer images than observed is hard-rejected; > 0 = it is scored on the images it has, plus `(n_obs − n_pred) × penalty`, giving DE a gradient toward full image multiplicity. |
+| `center_image_ignore` | True | conditional central-image rule (V0.7.3): drop the predicted image nearest the macro-lens centre only when its \|μ\| < `ignore_center_mag`; a brighter central image counts as a real extra image (candidate rejected on the count check). False = the pre-V0.7.3 unconditional lowest-\|μ\| drop at exactly n_obs + 1. |
+| `ignore_center_mag` | 0.1 | \|μ\| threshold for the central-image drop above (strict `<`). |
+| `ignore_global_mag` | 0.0 | drop every predicted image with \|μ\| below this before any count logic (0 = off). Never applied to the micro-image audit's cluster Σ\|μ\|. |
 | `abs_mag` | True | compare (and plot) magnifications by absolute value — parity-insensitive. `False` restores the signed pre-V0.5 behaviour bit-exactly. |
+| `auto_check` | True | in-loop micro-image audit: a matched image inside a compact perturber's trigger zone is re-scored by its cluster Σ\|μ\|. `False` = off (pre-V0.7, bit-identical). `2` (V0.7.3) = audited with **strict** gates: a candidate is micro-solved only when its plain loss *strictly beats the previous generation's best* (for restart-based optimizers such as BIPOP-CMA-ES this reference is the run's best-so-far across restarts) **and** its fixed-convention χ² (1·χ²_pos + 1·χ²_mag) is ≤ 300 — on the **actual** matched values, replacing the default optimistic bound (triggered magnification terms erased), which stops gating entirely when every image sits in a trigger zone (e.g. `king` cores of tens of mas: every candidate audited, ~7× slower generations). Trade-off: an obs-boosted blend whose single root is fainter than the observation is no longer rescued mid-loop. The winner is always audited unconditionally at the report layer, and MCMC audits every walker unconditionally in both modes (the strict gate applies to the batched GPU rail; the CPU rail applies its χ² half — it has no cross-candidate best). |
 
 **Staged fine-tuning** — macro → substructure → joint polish (§7.9)
 
 | key | default | meaning |
 |---|---|---|
-| `fine_tuning` | absent = off | the 11-tuple `(activate, algo1, A1, B1, algo2, A2, B2, algo3, perturb, A3, B3)` — or the single literal `False`. Runs the staged pipeline of §7.9 instead of one global search: round 1 removes every substructure component and fits only the user-optimizable macro (main lens + source), keeping the `fine_tuning_top_k` mutually diverse basins as independent chains; round 2 freezes each chain's macro (source included) at its seed and fits only the substructure; round 3 drops chains whose round-2 loss is > 10× the best, then re-opens **every** lens/substructure/source parameter — user-fixed or optimizable alike — in a `value·(1 ± perturb)` box around the chain incumbent and polishes; the lowest-loss surviving chain wins. `algoN` = `'DE'` / `'BIPOP-CMA-ES'` / `'jSO'` (amoeba is *not* supported); `AN`/`BN` override `LOSS_COEF_A`/`LOSS_COEF_B` for that round only. Lens vs substructure: an explicit `Nl`/`Ns` index suffix wins, else the model's schema category. Falls back to a normal run (with a warning) when the config has no main lens, no substructure, nothing optimizable in round 1 or 2, is extended-source (FITS), or a shared `{lo,hi}` variable spans a lens and a substructure. Round-3 fine print: redshifts/`hubble` keep their original optimizability; an originally-fixed exact zero stays fixed, an originally-optimizable zero falls back to `±perturb·(hi−lo)`; the box is intersected with the original user `{lo,hi}` (for originally-optimizable parameters) and clamped to the engine's hard domains (ellipticity < 1, Sersic n ∈ [0.06, 20], power-law γ ∈ (1, 3), …) — a box that collapses under clamping keeps the parameter fixed. Round 3 can only *improve* a chain: the incumbent (box centre) is re-scored under the round-3 objective and kept if the polish fails to beat it; skipped chains are re-scored the same way, so all chains' final losses compare in the same `A3`/`B3` units. Per-stage outputs land in `ft_round1/`, `ft_round2_chain<n>/`, `ft_round3_chain<n>/` under the run directory — each keeps its round's own loss convention, and its `glade_output_*.dat` is a directly re-runnable *single-stage* input (explicit `Nl`/`Ns` suffixes, no `fine_tuning` key); the winner's headline loss (status.json, `best_params.txt`, triptych, glafic verify) is re-expressed in the `.dat`'s own `LOSS_COEF_A`/`LOSS_COEF_B` convention, and the winner then flows through the normal triptych/verify/MCMC machinery (the MCMC seed is clipped into the original user bounds). The three key names (and their upper-case aliases) are *reserved* since V0.7.1 — an older `.dat` using them as custom variables must rename them. Library path: `glade.run_fine_tuning(cfg, backend=...)`; plain `glade.optimize()` runs a single stage and warns if it sees an active `fine_tuning` key. Alias `FINE_TUNING`. |
+| `fine_tuning` | absent = off | since V0.8 the preferred form is the **5-tuple** `(mode, algo1, algo2, algo3, perturb)` — no A/B coefficients: each round's cost function is its own `Loss_1`/`Loss_2`/`Loss_3` block, falling back to the file's `Loss` block and thence to the legacy formula with the file's own `LOSS_COEF_A`/`LOSS_COEF_B`. The legacy **11-tuple** `(mode, algo1, A1, B1, algo2, A2, B2, algo3, perturb, A3, B3)` and the **14-tuple** (a per-round `MTn` = that round's `mag_trend_coef` after each `B`) are still accepted and behave exactly as before. The single literal `0`/`False` also works. The leading `mode` is 0/1/2 (`True`/`False` = 1/0): 0 = off, 1 = joint round 2, 2 = solo-per-substructure round 2. Runs the staged pipeline of §7.9 instead of one global search: round 1 removes every substructure component and fits only the user-optimizable macro (main lens + source), keeping the `fine_tuning_top_k` mutually diverse basins as independent chains; round 2 freezes each chain's macro (source included) at its seed and fits only the substructure — under `mode = 1` every substructure together in one joint search, under `mode = 2` each substructure ALONE (macro + that one component, the other substructures removed), one solo run after another in component order (a substructure with no `{lo,hi}` skips the solo pass and rejoins fixed), after which the solo bests are re-assembled into one combined model and scored (micro-audited when `auto_check` is on) — that combined loss, in `A2`/`B2` units, is the chain's round-2 loss (solo losses are *not* additive: each solo run fits ALL images with the other perturbers absent), and each solo stage is archived in `ft_round2_<name>_chain<n>/`; round 3 drops chains whose round-2 loss is > 10× the best, then re-opens **every** lens/substructure/source parameter — user-fixed or optimizable alike — in a `value·(1 ± perturb)` box around the chain incumbent and polishes; the lowest-loss surviving chain wins. `algoN` = `'DE'` / `'BIPOP-CMA-ES'` / `'jSO'` (amoeba is *not* supported); `AN`/`BN` override `LOSS_COEF_A`/`LOSS_COEF_B` for that round only. Lens vs substructure: an explicit `Nl`/`Ns` index suffix wins, else the model's schema category. Falls back to a normal run (with a warning) when the config has no main lens, no substructure, nothing optimizable in round 1 or 2, is extended-source (FITS), a shared `{lo,hi}` variable spans a lens and a substructure, or (`mode = 2` only) a shared variable spans more than one substructure component. Round-3 fine print: redshifts/`hubble` keep their original optimizability; an originally-fixed exact zero stays fixed, an originally-optimizable zero falls back to `±perturb·(hi−lo)`; the box is intersected with the original user `{lo,hi}` (for originally-optimizable parameters) and clamped to the engine's hard domains (ellipticity < 1, Sersic n ∈ [0.06, 20], power-law γ ∈ (1, 3), …) — a box that collapses under clamping keeps the parameter fixed. Round 3 can only *improve* a chain: the incumbent (box centre) is re-scored under the round-3 objective and kept if the polish fails to beat it; skipped chains are re-scored the same way, so all chains' final losses compare in the same `A3`/`B3` units. Per-stage outputs land in `ft_round1/`, `ft_round2_chain<n>/`, `ft_round3_chain<n>/` under the run directory — each keeps its round's own loss convention, gets its own `result.png` triptych as the stage completes, and its `glade_output_*.dat` is a directly re-runnable *single-stage* input (explicit `Nl`/`Ns` suffixes, no `fine_tuning` key); the winner's headline loss (status.json, `best_params.txt`, triptych, glafic verify) is re-expressed in the `.dat`'s own `LOSS_COEF_A`/`LOSS_COEF_B` convention, and the winner then flows through the normal triptych/verify/MCMC machinery (the MCMC seed is clipped into the original user bounds). The three key names (and their upper-case aliases) are *reserved* since V0.7.1 — an older `.dat` using them as custom variables must rename them. Library path: `glade.run_fine_tuning(cfg, backend=...)`; plain `glade.optimize()` runs a single stage and warns if it sees an active `fine_tuning` key. Alias `FINE_TUNING`. |
 | `fine_tuning_top_k` | 3 | integer ≥ 1 — how many mutually diverse round-1 basins are kept as independent chains. Alias `FINE_TUNING_TOP_K`. |
 | `fine_tuning_diversity` | 0.1 | in (0, 1] — two candidates count as different basins when at least one search dimension differs by ≥ this fraction of that dimension's bound width (a normalized L∞ distance). Alias `FINE_TUNING_DIVERSITY`. |
 
@@ -1032,7 +1087,9 @@ per image), `obs_parity_list` (default 0).
 | `MCMC_NSTEPS` | 2000 | steps per walker |
 | `MCMC_BURNIN` | 300 | initial steps discarded |
 | `MCMC_THIN` | 2 | keep every N-th post-burn-in step |
-| `MCMC_PERTURBATION` | 0.01 | de+mcmc walker-init scatter around the DE best (fraction of each bound's width) |
+| `MCMC_PERTURBATION` | 0.01 | de+mcmc walker-init scatter around the DE best (fraction of each bound's width). **≤ 0 (V0.8) = size the ball automatically**: scales 1e-2 … 1e-6 are probed and the largest whose median walker still has log-prob ≥ seed − ndim/2 is used; it is also the switch that enables `MCMC_INIT_COV`. |
+| `MCMC_MOVES` | `'stretch'` | ensemble move (V0.8). `'stretch'` (`''`/`'default'`/`'none'` are synonyms) is emcee's StretchMove, exactly as before; `'de'` is a `0.9×DEMove(gamma0=0.10) + 0.1×DEMove(gamma0=1.0)` mixture, measured at 1.7–2.1× more effective samples per step on 20- and 26-dimensional wide-prior chains. Snooker is deliberately not offered (emcee 3.1.6's `DESnookerMove` is mis-normalised and biases marginals narrow). An illegal value raises at run time; there is no validate()-time guard. |
+| `MCMC_INIT_COV` | absent | shape of the initial walker cloud (V0.8). `'laplace'` takes it from the likelihood itself — a finite-difference Hessian for the directions, a profile walk along each for the widths; any other value is read as the path of an existing HDF5 chain whose sample covariance seeds the walkers. Both then solve one scale so the typical walker sits ~ndim/2 in log-prob below the seed. **Only consulted when `MCMC_PERTURBATION ≤ 0` and the run has a seed (the DE best, or `--seed-params`).** |
 | `MCMC_WORKERS` | 1 | CPU pool for the likelihood; −1 = all cores, **only safe in a foreground terminal** (§7.7); ignored on the batched GPU path |
 | `MCMC_PROGRESS` | True | progress bar (library use only; WebUI runs print step lines instead) |
 | — | — | there is **no `MCMC_SEED`**; `DE_SEED` seeds walker initialization, but the sampler itself is not seeded, so chains are not exactly reproducible |
@@ -1123,15 +1180,113 @@ Y = LOSS_COEF_A · χ²_pos + LOSS_COEF_B · χ²_mag + penalty
   *full* residual, so it switches on as a large jump the moment Δᵢ crosses σᵢ: a
   strong shove toward sub-σ positions.
 
-**Image-count rules.** If the model predicts exactly one image more than observed,
-the faintest is dropped (assumed to be the demagnified central image of a cuspy
-profile). Any other excess ⇒ the candidate is rejected outright (loss 10¹⁵). Fewer
-images than observed: rejected by default, **unless** `missing_img_penalty > 0`, in
-which case the candidate is scored on the images it produced plus
-`(n_obs − n_pred) × missing_img_penalty` — this "graded" mode gives DE a slope to
-climb toward full multiplicity instead of a cliff, and is recommended when good
-candidates keep getting rejected early. (Its useful magnitude differs between the
-point and extended paths — retune when switching.)
+**Image-count rules.** Selection first applies two optional magnification cuts
+(V0.7.3): with `ignore_global_mag > 0` every predicted image with |μ| below it is
+dropped up front, and with `center_image_ignore = True` (the default) the image
+nearest the macro-lens centre is dropped **only when** its
+|μ| < `ignore_center_mag` (default 0.1) — a brighter central image counts as a
+real extra image, so the candidate then fails the count check ("a central image
+this bright would have been observed"). The lens centre is the candidate's
+actual (x, y) of the first `lens`-role component (`Nl`/`Ns` suffix first, else
+the schema category), followed per candidate on every scoring path; scene-less
+side paths fall back to the config-level midpoint. Images inside a compact
+perturber's trigger zone are exempt from the global cut on `auto_check` paths
+(a faint single root there can hide a bright micro-image cluster).
+`center_image_ignore = False` restores
+the pre-V0.7.3 rule: at exactly one image more than observed, the faintest is
+dropped unconditionally. After the cuts, any excess ⇒ the candidate is rejected
+outright (loss 10¹⁵). Fewer images than observed: rejected by default, **unless**
+`missing_img_penalty > 0`, in which case the candidate is scored on the images it
+produced plus `(n_obs − n_pred) × missing_img_penalty` — this "graded" mode gives
+DE a slope to climb toward full multiplicity instead of a cliff, and is
+recommended when good candidates keep getting rejected early. (Its useful
+magnitude differs between the point and extended paths — retune when switching.)
+The micro-image audit's cluster Σ|μ| is never touched by either cut.
+
+### 7.2.1 Custom cost functions (`######` Loss blocks, V0.8)
+
+The formula above is only the **default** loss. Since V0.8 a `.dat` can write the
+cost function out as a short piece of Python:
+
+```
+######
+# position chi2 + magnification chi2, then 10 per mas beyond each image's 1σ
+Loss = chi2_pos + chi2_mag + sum(
+    10.0 * max(delta_pos[i] - obs_pos_sigma[i], 0.0) for i in range(n_img))
+######
+```
+
+- A **fence** is a whole line of six or more `#` (surrounding whitespace allowed).
+  Between the fences the body is real Python and never sees the `.dat` grammar —
+  a `#` in there is a Python comment. The rest of the file keeps its line
+  numbers, so diagnostics still point at the physical `.dat` line.
+- The block **must assign exactly one** name: `Loss` (or `Loss_1`/`Loss_2`/
+  `Loss_3` for the three `fine_tuning` rounds, §7.9). Multiple statements,
+  intermediate variables and loops are all fine.
+- The namespace is the built-in variables below plus `np`, `math`, `INVALID` and
+  a short builtins whitelist; `import` and dunder names are rejected at parse
+  time. This guards against accidents, not against a hostile file — the `.dat` is
+  your own input.
+- `Loss = INVALID` rejects the candidate deliberately; a raised exception rejects
+  it too (loss = 10¹⁵) with one printed warning; a non-finite result rejects it
+  silently.
+- Blocks are compiled and dry-run on synthetic data at **validation** time, so a
+  broken cost function is reported before the run starts.
+
+**Built-in variables (point-source path)**
+
+| group | names |
+|---|---|
+| scalars | `chi2_pos`, `chi2_mag`, `penalty`, `mag_trend`, `mag_trend_raw`, `n_img`, `n_pred`, `n_missing` |
+| key values | `LOSS_COEF_A`, `LOSS_COEF_B`, `LOSS_PENALTY_PL`, `mag_trend_coef`, `abs_mag`, `missing_img_penalty` |
+| per-image arrays | `obs_pos_x/y`, `obs_pos_sigma`, `obs_mag`, `obs_mag_err`, `pred_pos_x/y`, `pred_mag`, `delta_pos`, `delta_x/y`, `chi2_pos_img`, `chi2_mag_img`, `matched` |
+| per-image scalars | `obs_img{k}_*`, `pred_img{k}_*`, `delta_img{k}`, `chi2_pos_img{k}` (k = 1…n_img) |
+
+On top of those come **the file's own model parameters**: `<component>_<param>`
+(e.g. `anfw1_c`, `sie1_sigma`), `<component>_z`, plus `source_x` / `source_y` /
+`hubble` — all at the candidate's current values, so a prior or a penalty on the
+model itself can go straight into the loss. Component names are sanitised to
+identifiers (`2nd-lens` → `c_2nd_lens`) and duplicates get `_2`, `_3`; a built-in
+name wins a collision; a misspelled one is a `bad_loss` error at validation time.
+
+An extended-source (FITS) file gets glafic's `c2calc` components instead — `pos`,
+`flux`, `td`, `prior_pt`, `pixel`, `prior_ext`, `prior_lens`, `penalty` — plus the
+`W_*` weights. The full list, one documented line each and in the UI language,
+sits at the top of the WebUI's Settings › Cost Function page, or comes from
+`glade.loss_variables()`.
+
+The block does **not** select images: image selection, the image-count check (the
+rules above) and the `n_missing × missing_img_penalty` term all happen outside
+it — the block only answers "given a matched candidate, how is it scored".
+
+**Precedence** (resolved at load time; every run prints one
+`[loss] cost function: …` line saying which one it used):
+
+1. a `Loss` block in the `.dat`;
+2. otherwise, explicitly written legacy keys (`LOSS_COEF_A`/`LOSS_COEF_B`/
+   `LOSS_PENALTY_PL`, or `W_*` in extend mode) — still the historical formula,
+   now with a deprecation warning;
+3. otherwise, the workspace registry's currently active preset;
+4. otherwise, the built-in `legacy` preset = the historical formula.
+
+Write no block and leave the active presets alone and every number is
+**bit-identical** to V0.7: a block whose AST is the historical formula is
+recognised and routed to the native numpy path, so no Python runs per candidate.
+
+**Presets** live in `InputFiles/.cost_functions.json` (looked up next to the
+`.dat`, exactly like a unit profile). Shipped: `legacy` / `simple` / `hinge`
+(point) and `legacy_ext` / `simple_ext` (extend), with `legacy` / `legacy_ext`
+active. The WebUI's Settings › Cost Function page (§5.3.6) edits, validates and
+saves presets and splices the fenced block into the open `.dat`; from Python see
+`glade.set_loss` / `check_loss` / `insert_loss` in §9.2.
+
+The same cost function drives every rail: CPU DE / BIPOP-CMA-ES / jSO, batched
+GPU, the micro-image audit, MCMC, calcimage, glafic verification and the result
+triptych. `glade_output_*.dat` re-emits the block verbatim, so a result file is
+self-contained and re-runnable. Two caveats: a `.dat` carrying a fenced block
+**cannot** be read by a pre-V0.8 GLADE, and a decorative all-`#` line of six or
+more characters in an old file is now an opening fence (unterminated = syntax
+error).
 
 ## 7.3 Backends
 
@@ -1266,6 +1421,44 @@ auto-raised value beforehand.
   CPU is *much* slower (one full glafic evaluation per walker per step) — keep
   `MCMC_NSTEPS` modest or use `de+mcmc` with the GPU.
 
+### 7.5.5 Checkpointing, moves and initialisation (V0.8)
+
+**Checkpoint / resume.** A point-source MCMC flushes every step to HDF5, by default
+`mcmc_chain.h5` in the run directory (`runjob.py --checkpoint PATH` moves it). An
+existing file is resumed automatically: no history is replayed and no walker is
+re-seeded — emcee's backend stores the current ensemble and RNG state, so the
+continued chain is the chain an uninterrupted run would have produced, and a
+preempted machine loses at most one step. The file carries a `glade_fingerprint`
+attribute hashing the prior bounds, loss config, grid, cosmology and every
+dimension; a fingerprint or `(walkers, ndim)` mismatch is a **hard error** (move the
+old file aside) instead of two different posteriors quietly spliced together. If the
+target step count is already reached, the run only re-plots and re-summarises.
+Extended-source MCMC is not checkpointed. The feature needs `h5py`.
+
+**Moves.** `MCMC_MOVES = 'de'` replaces the default StretchMove with a
+`0.9×DEMove(gamma0=0.10) + 0.1×DEMove(gamma0=1.0)` mixture. StretchMove's acceptance
+falls as ~`1.32/√ndim` and its autocorrelation time grows linearly with dimension,
+so past ~20 dimensions it struggles; on 20- and 26-dimensional wide-prior chains
+`'de'` measured 1.7–2.1× more effective samples per step. The 10% `gamma0 = 1.0`
+component is the only one that can cross between basins and is kept despite an
+essentially zero acceptance.
+
+**Initialisation.** `MCMC_PERTURBATION ≤ 0` means "size the initial ball
+automatically"; when the run also has a seed (the DE best, or `--seed-params`),
+`MCMC_INIT_COV` then chooses the ball's **shape**: `'laplace'` takes it from the
+likelihood's own curvature (finite-difference Hessian for the directions, a profile
+walk for the widths), or give the path of an existing HDF5 chain to use its sample
+covariance. An isotropic ball has to inflate into every correlated direction one
+stretch at a time, which is what dominates burn-in here — fixing the initialisation
+alone took τ from 338 to 55 on a 26-dimensional model.
+
+**Research-only APIs (no `.dat` key).** `core/mcmc/moves.py`'s `LocalDEMove` (a DE
+move whose difference vector comes from the k nearest complementary walkers, with
+the exact Hastings correction) and `core/mcmc/shear.py`'s `ShearMap` /
+`ShearedLogProb` (a unit-Jacobian reparameterisation that straightens a bent
+posterior, fitted to a pilot chain) are callable from Python only; `MCMC_MOVES` does
+not accept them.
+
 ## 7.6 Extended-source fitting
 
 When the config sets `extended_file` (an observed FITS image) or contains any `ext*`
@@ -1353,7 +1546,18 @@ single global search: the substructure dimensions drown out the macro basin. The
    fewer images than observed — consider `missing_img_penalty > 0` (or a
    round-1 `B1 = 0`) if the hard reject keeps emptying round 1.
 2. **Substructure.** Each chain freezes its macro (source included) at its seed
-   and fits only the substructure `{lo,hi}` parameters.
+   and fits only the substructure `{lo,hi}` parameters. `mode = 1`: every
+   substructure component together in ONE joint search. `mode = 2`: each
+   substructure ALONE, one solo run after another in component order — the solo
+   config keeps the macro plus that single component and removes every other
+   substructure, so each run searches a much smaller space (a substructure
+   with no `{lo,hi}` skips the solo pass and rejoins fixed). When all solo
+   runs are done, their bests are re-assembled into one combined model and
+   scored (micro-audited when `auto_check` is on); that combined loss, in
+   `A2`/`B2` units, is the chain's round-2 loss. Solo losses are *not*
+   additive: each solo run fits ALL the observed images with the other
+   perturbers absent — perturber-perturber interactions only enter at the
+   combined scoring and the round-3 joint polish.
 3. **Joint polish.** Chains > 10× worse than the best are dropped; the survivors
    re-open *every* deflector/source parameter — user-fixed ones included — in a
    narrow `value·(1 ± perturb)` box and polish. The box has guard rails: where
@@ -1368,18 +1572,30 @@ single global search: the substructure dimensions drown out the macro basin. The
    solutions).
 
 Each round can name its own algorithm (`DE` / `BIPOP-CMA-ES` / `jSO` — never
-amoeba) and its own loss weights `AN`/`BN`; budgets still come from the usual
-`DE_*`/`CMAES_*`/`JSO_*` keys. Per-stage results are archived in `ft_round1/`,
-`ft_round2_chain<n>/`, `ft_round3_chain<n>/`, each with `best_params.txt` (in
-that round's own `AN`/`BN` convention) and a `glade_output_*.dat` that re-runs
-that stage on its own — explicit `Nl`/`Ns` suffixes, no `fine_tuning` key. The
+amoeba) and, since V0.8, its own **cost function**: with the 5-tuple form, round
+*n* is scored by the file's `Loss_<n>` block (§7.2.1), falling back to the plain
+`Loss` block and thence to the legacy formula — so round 1 can fit the macro on
+positions alone while round 2 scores substructure on magnifications. (The legacy
+11-/14-tuple forms instead carry per-round `AN`/`BN`, which only matter for the
+legacy formula.) Budgets still come from the usual `DE_*`/`CMAES_*`/`JSO_*` keys. Per-stage results are archived in `ft_round1/`,
+`ft_round2_chain<n>/`, `ft_round3_chain<n>/` (under `mode = 2` each solo run
+additionally lands in `ft_round2_<name>_chain<n>/`, with the re-assembled
+combined model in `ft_round2_chain<n>/`; `<name>` is the component name made
+filesystem-safe and de-duplicated by index on collision), each with
+`best_params.txt` (in
+that round's own `AN`/`BN` convention), a `glade_output_*.dat` that re-runs
+that stage on its own — explicit `Nl`/`Ns` suffixes, no `fine_tuning` key —
+and the stage's own `result.png` triptych (rendered the moment the stage
+completes; the WebUI result area shows them as they appear, and a failed
+render only warns without stopping the pipeline). The
 winner's headline loss — `status.json`, `best_params.txt`, the triptych, glafic
 verification — is re-expressed in your `.dat`'s own
 `LOSS_COEF_A`/`LOSS_COEF_B` convention, so the run reads like any other; MCMC
 still samples the *original* user bounds (the seed is clipped into them). If a
 precondition fails (no main lens, no substructure, an empty round 1 or 2, FITS
-mode, a shared variable spanning lens and substructure), GLADE warns and falls
-back to a normal single run. Two footnotes: the three key names (and their
+mode, a shared variable spanning lens and substructure, or — `mode = 2` only —
+a shared variable spanning more than one substructure component), GLADE warns
+and falls back to a normal single run. Two footnotes: the three key names (and their
 upper-case aliases) are reserved since V0.7.1, so an older `.dat` using them as
 custom variables must rename them; and from Python, use
 `glade.run_fine_tuning(cfg, backend=...)` — plain `glade.optimize()` runs a
@@ -1400,6 +1616,9 @@ Every run — WebUI or CLI — writes into one directory, `runs/<job_id>/`:
 | `best_params.txt` | DE / extend / amoeba | best-fit parameters (§8.3) |
 | `result.png` | on success | the triptych (point runs, §8.4), the observed/model/residual figure (extend runs, §8.5), or the amoeba triptych |
 | `mcmc_corner.png`, `mcmc_trace.png`, `mcmc_summary.txt` | when MCMC ran | posterior figures + percentile table (§8.6) |
+| `mcmc_chain.h5` | point-source MCMC (V0.8) | emcee's HDF5 backend: flushed every step, and re-running into the same directory resumes from it (§7.5.5) |
+| `mcmc_chain.npy`, `mcmc_tau.npy` | when MCMC ran (V0.8) | the raw untrimmed chain `(steps, walkers, dims)` and the per-parameter integrated autocorrelation time |
+| `ft_round1/`, `ft_round2[_<name>]_chain<n>/`, `ft_round3_chain<n>/` | `fine_tuning` | each stage's own `best_params.txt`, `result.png` and standalone re-runnable `glade_output_*.dat` (§7.9) |
 | `iterations/iteration_%04d.png` | `Draw_Graph = 1` (default) | DE population corner frames (§8.7) |
 | `best_crit.dat` / `best_ext_crit.dat` | figure rendering | glafic critical-curve segments for the figure |
 | `glafic_verify.input`, `glafic_verify_point.dat` (extend: `glafic_extverify*`) | `glafic_verified = True` | verification artifacts (§7.8) |
@@ -1500,7 +1719,11 @@ steps / 256 walkers.)
 
 **`mcmc_summary.txt`** — header with backend and acceptance fraction, then one line
 per parameter: `name = p50 [p16, p84]` — the posterior median and the ±1σ interval,
-**in search space (log₁₀ for masses)**.
+**in search space (log₁₀ for masses)**. Since V0.8 the header also records the
+chain shape, burn-in, whether the run was seeded, and tau / ESS; each row gains a
+trailing `tau=…` column; and a log₁₀-sampled dimension is written as
+`log10(name) = … # name = <linear value>` so the dex value can no longer be read
+as a linear mass — scripts parsing the old layout need updating.
 
 A degenerate chain (acceptance ≈ 0) may fail to produce a corner plot; the run
 continues with `[warn] corner plot skipped: …` — treat such a run's "posterior" as
@@ -1552,6 +1775,12 @@ python webui/runjob.py \
   wrapper: pipe stdout yourself if you want it
   (`… | tee runs/manual_cpu/job.log`). (`--force` is accepted for API symmetry;
   defaults are applied without confirmation in CLI runs.)
+- MCMC only (V0.8): `--checkpoint PATH` sets the chain's HDF5 checkpoint, default
+  `mcmc_chain.h5` in the run directory; an existing file is resumed automatically
+  (§7.5.5). `--seed-params <best_params.txt>` starts a pure `mcmc` run from an
+  existing best fit instead of the uniform prior — a missing name falls back to the
+  box centre with a warning, an out-of-box value is clipped loudly. Both flags are
+  CLI-only for now.
 - `source env.sh` first (or replicate its `PYTHONPATH`/`LD_LIBRARY_PATH`).
 
 ## 9.2 `import glade` — the library facade
@@ -1596,9 +1825,13 @@ Function reference (the essentials):
 | `OptResult` | `.x` (best vector, **search space** — masses log₁₀), `.loss`, `.fitted` (label → physical), `.scene`, `.problem`, `.de` (history), `.mode` (`"point"`/`"extend"`), extend: `.extend_components` |
 | `build_obs(cfg) → ObsData` | observations converted to engine units (arcsec, flip/offset applied) |
 | `make_triptych(result, obs, output_file, …)` / `make_extend_figure(result, output_file, …)` | figures of Chapter 8; `make_triptych` raises if the image count can't be matched; both write small `best*` glafic helper files next to the output |
-| `run_mcmc(problem, obs, loss_cfg, backend="cpu", best_x=None, mcmc_cfg=None) → MCMCResult` | `best_x=None` ⇒ MCMC-only (uniform init); `best_x=result.x` ⇒ de+mcmc. `MCMCResult`: `.samples`, `.chain`, `.acceptance_fraction`, `.param_names`, `.summary` (p16/p50/p84 (+`p50_linear`)). |
+| `run_mcmc(problem, obs, loss_cfg, backend="cpu", best_x=None, mcmc_cfg=None, checkpoint=None) → MCMCResult` | `best_x=None` ⇒ MCMC-only (uniform init); `best_x=result.x` ⇒ de+mcmc. `MCMCResult`: `.samples`, `.chain`, `.acceptance_fraction`, `.param_names`, `.summary` (p16/p50/p84 (+`p50_linear`)). |
 | `plot_mcmc(mres, out_dir) → {"corner": path, "trace": path}` | writes both figures (a key is missing if that plot failed) |
 | `verify_with_glafic(scene, obs, out_dir, opt_loss=…) → dict` / `verify_extend(result, out_dir)` / `reference_check(scene, obs)` | §7.8; never raise — check `["ok"]` |
+| `set_loss(cfg, loss=None, *, preset=None, target="Loss")` / `get_loss(cfg)` / `clear_loss(cfg)` | set / read / clear this config's cost function (§7.2.1). `loss` may be an expression string, block source, or a plain `def` function whose parameter names are built-in variables (a parameter with a default becomes a constant). Only the **source** travels, so it survives the DE and emcee worker pools; lambdas and REPL-defined functions are rejected. `target="Loss_2"` sets `fine_tuning` round 2. A block set from Python outranks the file's own block. |
+| `check_loss(loss, mode="point", n_img=4) → float` | pre-flight: compile and dry-run once on synthetic data, raising `LossEvalError` (with the in-block line number) on failure |
+| `loss_variables(mode="point", n_img=4)` / `loss_header(...)` / `loss_presets(cfg=None)` | the built-in variable catalogue (bilingual docs), the read-only reference text, and the presets a run would see |
+| `loss_text(loss, target="Loss")` / `insert_loss(dat_text, loss, target="Loss")` | render the `######` block / splice it into (or replace it in) a whole `.dat` text and return the new text |
 | `engine(name)` | §9.3 |
 
 Caveat for library users: `load_config(..., with_defaults=True)` is what gives you
@@ -1706,6 +1939,28 @@ that do target the modern pipeline: `tools/verify_gpu_models.py` and
 `tools/verify_gpu_precision.py` (§7.8). `tools/inverse_cal.py` is a self-contained
 forward calculator (edit its CONFIG block) that is occasionally handy for quick
 what-if imaging.
+
+**Modern helpers (V0.8).** These read `runs/<id>/` directly and are model-agnostic;
+all take `--help`:
+
+| script | question it answers |
+|---|---|
+| `mcmc_diag.py` | is this chain sampling, or still burning in? (windowed acceptance, ESJD, spread and log-prob trends — statistics that do not assume mixing) |
+| `mcmc_report.py` | report-grade numbers from a finished chain: tau/ESS, chain length in tau, posterior σ against prior width, strongest correlations, distance to each bound |
+| `mcmc_identifiability.py` | per principal direction, how much of the `{lo,hi}` prior box does the posterior fill? (unconstrained vs badly mixing) |
+| `mcmc_wall_probe.py` | are the error bars set by the χ², or by the `missing_img_penalty` wall? |
+| `mcmc_maxlev_check.py` | re-score posterior draws on a finer `maxlev` than they were sampled on — is the scatter the grid's? |
+| `mcmc_autocheck_audit.py` | run the micro-image audit over posterior draws from a chain sampled without it |
+| `mcmc_roughness.py` | is the likelihood smooth at the scale the sampler must move? |
+| `mcmc_gamma_probe.py`, `mcmc_move_bakeoff.py` | tune `gamma0` / compare candidate moves from a production ensemble, scored in seconds per independent sample |
+| `mcmc_shear_probe.py`, `mcmc_shear_run.py` | fit a `ShearMap` to a pilot chain and sample phase 2 in straightened coordinates (§7.5.5) |
+| `reseed_from_chain.py` | re-seed a run at the best point its own chain found (dry-run by default) |
+| `make_wide_dat.py` | turn a pinned `glade_output_*.dat` back into a samplable wide-prior `.dat` — the bridge from a DE result to an MCMC prior |
+| `verify_to_calcimage.py` | pair `glafic_verify.input` with the original `.dat`'s observation/loss/grid block into a re-runnable calcimage `.dat` |
+| `micro_zoom.py` | re-solve the best model in a milliarcsecond box and draw the local critical curve and every micro-image root |
+| `source_plane_map.py` | with the macro pinned the problem is 2-D: map the loss on a source-plane grid instead of sampling |
+| `check_center_spread.py` | post-hoc check of an inter-component centring constraint the `.dat` box cannot express (exits 1 on violation) |
+| `ram_watchdog.sh` | kill runaway Python before the kernel OOM killer takes down a WSL2 VM (a CUDA over-allocation spills into host RAM) |
 
 ---
 
@@ -1940,6 +2195,12 @@ tables), `ULIM_JHK 1.0e-8` (integral lower cutoff).
 | 0.5.3 | `.dat` arithmetic + observed-image-position expressions (`img1_x ± …`) |
 | 0.6.0 | 27/27 lens models on GPU (`crline`, `acnfw`, `gals`); Clave merged as the third tab; `import glade` library facade; WebUI dark/light theme + EN/中文 toggle; Explorer copy/paste; Images panel in Clave |
 | 0.6.0-GREY | **bilingual user manuals** — this document and its Chinese counterpart added under `manual/`, adversarially fact-checked against the code; README gains the GREY release image; `update_en.txt` back-filled with the missing V0.6.0 entry |
+| 0.6.1 | one-shot updater `update.sh`; Clave exports a legal `.dat`; canvas pa aligned to glafic's East-of-North convention |
+| 0.7.0 "Rave" | micro-image blind-spot audit `auto_check`; BIPOP-CMA-ES / jSO optimizers (`OPTIMIZER`); automatic `glade_output_*.dat` export; UnitSetting unit profiles; WebUI pipeline panel |
+| 0.7.1 | `fine_tuning` staged optimization: macro → substructure → joint polish, with top_k mutually diverse chains |
+| 0.7.2 | three-stage `auto_check` gating (role gate + two loss gates); `mag_trend_coef` |
+| 0.7.3 | conditional central-image rule (`center_image_ignore` / `ignore_center_mag` / `ignore_global_mag`); strict `auto_check = 2` gates; `fine_tuning` mode 2 (solo round 2 per substructure); Clave resolution settings (⚙) |
+| 0.8.0 "Crave" | **custom cost functions** — `###### Loss` blocks, the preset registry, the Settings › Cost Function page, the `glade.set_loss` family, the `fine_tuning` 5-tuple; **resumable MCMC** (`mcmc_chain.h5`), `MCMC_MOVES`, `MCMC_INIT_COV`, the auto-sized init ball, tau/ESS diagnostics |
 
 Full changelogs: `Update.txt` (Chinese) and `update_en.txt` (English; its V0.6.0
 entry is a condensed back-fill).

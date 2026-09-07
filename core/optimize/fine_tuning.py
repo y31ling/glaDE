@@ -2,7 +2,7 @@
 
 .. code-block:: text
 
-    fine_tuning = (activate,
+    fine_tuning = (mode,                 # 0 = off, 1 = joint round 2, 2 = solo
                    algo1, A1, B1,        # round 1: main lens + source only
                    algo2, A2, B2,        # round 2: substructure, macro frozen
                    algo3, perturb,       # round 3: joint polish in a narrow box
@@ -13,11 +13,16 @@
 Round 1 drops every substructure component and globally searches the
 user-optimizable macro (main-lens + source) parameters; the ``top_k``
 mutually-diverse best candidates seed independent chains. Round 2 freezes each
-chain's macro at its seed and optimizes only the substructure. Round 3 prunes
-chains an order of magnitude worse than the best surviving one, then re-opens
-EVERY deflector / source parameter -- user-fixed or optimizable alike -- in a
-relative ``value*(1 +- perturb)`` box around the chain incumbent and polishes.
-The winner is the surviving chain with the lowest final loss.
+chain's macro at its seed and optimizes the substructure: ``mode = 1`` fits
+every substructure component together in one joint search; ``mode = 2`` fits
+each substructure ALONE (macro + that one component, every other substructure
+removed), one solo run after another, then re-assembles all solo bests into
+one combined model and scores it -- that combined score is the chain's
+round-2 loss. Round 3 prunes chains an order of magnitude worse than the best
+surviving one, then re-opens EVERY deflector / source parameter -- user-fixed
+or optimizable alike -- in a relative ``value*(1 +- perturb)`` box around the
+chain incumbent and polishes. The winner is the surviving chain with the
+lowest final loss. ``True``/``False`` are accepted as ``1``/``0``.
 
 Per-round ``algoN`` / ``AN`` / ``BN`` override the ``OPTIMIZER`` /
 ``LOSS_COEF_A`` / ``LOSS_COEF_B`` keys for that round only (amoeba is the
@@ -44,6 +49,7 @@ from __future__ import annotations
 
 import copy
 import math
+import re
 from dataclasses import dataclass, field
 from typing import Callable, Optional
 
@@ -51,7 +57,7 @@ import numpy as np
 
 from ..format import schema
 from ..format.config import GladeConfig
-from ..format.values import Bounds, Fixed, SharedBounds
+from ..format.values import Bounds, CodeBlock, Fixed, SharedBounds
 from .de import DEResult, IterCallback
 from .runner import OptResult, normalize_algorithm, optimize
 
@@ -67,17 +73,36 @@ _ARCHIVE_CAP = 50000
 @dataclass(frozen=True)
 class RoundSpec:
     algorithm: str      # canonical: 'DE' | 'BIPOP-CMA-ES' | 'JSO'
-    coef_a: float       # per-round LOSS_COEF_A override
-    coef_b: float       # per-round LOSS_COEF_B override
+    # legacy 11/14-tuple per-round LOSS_COEF_A / LOSS_COEF_B overrides. None
+    # (the V0.8 5-tuple): the .dat's own coefficients stay in force and the
+    # round's cost function is its Loss_<index> block when present, else Loss.
+    coef_a: Optional[float] = None
+    coef_b: Optional[float] = None
+    # per-round mag_trend_coef override (14-tuple form). None = legacy
+    # 11-tuple / 5-tuple: the standalone mag_trend_coef key applies to round 1
+    # and is stripped from rounds 2/3.
+    mag_trend: Optional[float] = None
+    # 1-based round number (selects the Loss_<index> block)
+    index: int = 0
+
+
+def _round_loss_desc(r: "RoundSpec") -> str:
+    if r.coef_a is None and r.coef_b is None:
+        return f"loss: Loss_{r.index} block if defined, else Loss"
+    return f"A={r.coef_a:g}, B={r.coef_b:g}"
 
 
 @dataclass
 class FineTuningSpec:
-    activate: bool
+    mode: int = 0                       # 0 = off, 1 = joint round 2, 2 = solo-per-substructure round 2
     rounds: Optional[tuple] = None      # (RoundSpec, RoundSpec, RoundSpec)
     perturb: float = 0.01               # round-3 relative box half-width
     top_k: int = DEFAULT_TOP_K
     diversity: float = DEFAULT_DIVERSITY
+
+    @property
+    def activate(self) -> bool:
+        return self.mode > 0
 
 
 # --------------------------------------------------------------------------- #
@@ -148,52 +173,95 @@ def parse_fine_tuning(cfg: GladeConfig) -> tuple[Optional[FineTuningSpec], list]
 
     top_k, diversity = _parse_aux(cfg, errors)
 
-    if isinstance(raw, bool):
-        if raw:
+    if isinstance(raw, bool) or (_is_number(raw) and float(raw) in (0.0, 1.0, 2.0)):
+        on = bool(raw) if isinstance(raw, bool) else float(raw) != 0.0
+        if on:
             errors.append(
-                "fine_tuning = True needs the full 11-tuple (activate, algo1, "
-                "A1, B1, algo2, A2, B2, algo3, perturb, A3, B3)")
-            return FineTuningSpec(activate=False), errors
-        return FineTuningSpec(activate=False), errors
+                f"fine_tuning = {raw!r} needs the full tuple: 5 items (mode, "
+                f"algo1, algo2, algo3, perturb) with per-round Loss_1/2/3 "
+                f"blocks, or the legacy 11 items (mode, algo1, A1, B1, algo2, "
+                f"A2, B2, algo3, perturb, A3, B3) / 14 items with a per-round "
+                f"mag_trend_coef after each round's B")
+        return FineTuningSpec(mode=0), errors
 
-    if not isinstance(raw, (tuple, list)) or len(raw) != 11:
+    if not isinstance(raw, (tuple, list)) or len(raw) not in (5, 11, 14):
         errors.append(
-            f"fine_tuning must be the 11-tuple (activate, algo1, A1, B1, "
-            f"algo2, A2, B2, algo3, perturb, A3, B3) or False, got {raw!r}; "
+            f"fine_tuning must be the 5-tuple (mode, algo1, algo2, algo3, "
+            f"perturb) — per-round cost functions come from Loss_1 / Loss_2 / "
+            f"Loss_3 blocks — or the legacy 11-tuple (mode, algo1, A1, B1, "
+            f"algo2, A2, B2, algo3, perturb, A3, B3) / 14-tuple with a "
+            f"per-round mag_trend_coef after each round's B (mode, algo1, "
+            f"A1, B1, MT1, algo2, A2, B2, MT2, algo3, perturb, A3, B3, MT3), "
+            f"or 0 / False, got {raw!r}; "
             f"if 'fine_tuning' was one of your own variables in an older .dat, "
             f"rename it -- fine_tuning/fine_tuning_top_k/fine_tuning_diversity "
             f"are reserved keys since V0.7.1")
-        return FineTuningSpec(activate=False), errors
+        return FineTuningSpec(mode=0), errors
 
     act = raw[0]
     if isinstance(act, bool):
-        activate = act
-    elif _is_number(act) and float(act) in (0.0, 1.0):
-        activate = bool(act)
+        mode = 1 if act else 0
+    elif _is_number(act) and float(act) in (0.0, 1.0, 2.0):
+        mode = int(act)
     else:
-        errors.append(f"fine_tuning activate must be True/False, got {act!r}")
-        activate = False
+        errors.append(f"fine_tuning mode must be 0, 1 or 2 "
+                      f"(True/False = 1/0; 2 = per-substructure solo round 2), "
+                      f"got {act!r}")
+        mode = 0
 
-    rounds = (
-        RoundSpec(_parse_algorithm(raw[1], "round-1", errors),
-                  _parse_coef(raw[2], "round-1 A", errors),
-                  _parse_coef(raw[3], "round-1 B", errors)),
-        RoundSpec(_parse_algorithm(raw[4], "round-2", errors),
-                  _parse_coef(raw[5], "round-2 A", errors),
-                  _parse_coef(raw[6], "round-2 B", errors)),
-        RoundSpec(_parse_algorithm(raw[7], "round-3", errors),
-                  _parse_coef(raw[9], "round-3 A", errors),
-                  _parse_coef(raw[10], "round-3 B", errors)),
-    )
-
-    perturb = raw[8]
+    if len(raw) == 5:
+        # V0.8 short form: the round losses are the Loss_1/2/3 blocks (each
+        # falling back to the .dat's Loss / the legacy formula with the
+        # .dat's own LOSS_COEF_A/B)
+        rounds = (
+            RoundSpec(_parse_algorithm(raw[1], "round-1", errors)),
+            RoundSpec(_parse_algorithm(raw[2], "round-2", errors)),
+            RoundSpec(_parse_algorithm(raw[3], "round-3", errors)),
+        )
+        perturb = raw[4]
+    elif len(raw) == 14:
+        # explicit per-round |mu| trend prior — overrides the standalone
+        # mag_trend_coef key inside the pipeline (typically MT2 = MT3 = 0:
+        # the substructure rounds must fit magnifications head-on)
+        def _mt(v, slot):
+            return _parse_coef(v, f"{slot} mag_trend_coef", errors)
+        rounds = (
+            RoundSpec(_parse_algorithm(raw[1], "round-1", errors),
+                      _parse_coef(raw[2], "round-1 A", errors),
+                      _parse_coef(raw[3], "round-1 B", errors),
+                      _mt(raw[4], "round-1")),
+            RoundSpec(_parse_algorithm(raw[5], "round-2", errors),
+                      _parse_coef(raw[6], "round-2 A", errors),
+                      _parse_coef(raw[7], "round-2 B", errors),
+                      _mt(raw[8], "round-2")),
+            RoundSpec(_parse_algorithm(raw[9], "round-3", errors),
+                      _parse_coef(raw[11], "round-3 A", errors),
+                      _parse_coef(raw[12], "round-3 B", errors),
+                      _mt(raw[13], "round-3")),
+        )
+        perturb = raw[10]
+    else:
+        rounds = (
+            RoundSpec(_parse_algorithm(raw[1], "round-1", errors),
+                      _parse_coef(raw[2], "round-1 A", errors),
+                      _parse_coef(raw[3], "round-1 B", errors)),
+            RoundSpec(_parse_algorithm(raw[4], "round-2", errors),
+                      _parse_coef(raw[5], "round-2 A", errors),
+                      _parse_coef(raw[6], "round-2 B", errors)),
+            RoundSpec(_parse_algorithm(raw[7], "round-3", errors),
+                      _parse_coef(raw[9], "round-3 A", errors),
+                      _parse_coef(raw[10], "round-3 B", errors)),
+        )
+        perturb = raw[8]
     if not _is_number(perturb) or not (0.0 < float(perturb) < 1.0):
         errors.append(f"fine_tuning perturb must be in (0, 1) "
                       f"(e.g. 0.01 = +-1%), got {perturb!r}")
         perturb = 0.01
     perturb = float(perturb)
+    from dataclasses import replace as _replace
+    rounds = tuple(_replace(r, index=i + 1) for i, r in enumerate(rounds))
 
-    return FineTuningSpec(activate=activate, rounds=rounds, perturb=perturb,
+    return FineTuningSpec(mode=mode, rounds=rounds, perturb=perturb,
                           top_k=top_k, diversity=diversity), errors
 
 
@@ -266,6 +334,22 @@ def resolve_fine_tuning(cfg: GladeConfig) -> tuple[Optional[FineTuningSpec], lis
             f"by both a lens and a substructure component; split them so each "
             f"side owns its own variable")
 
+    if spec.mode == 2:
+        # mode 2 fits each substructure in its own solo run; a variable shared
+        # by two substructure components would be fitted twice independently
+        # and the re-assembled combined model would have to pick one value
+        counts: dict = {}
+        for c in subs:
+            for n in _shared_names(c):
+                counts[n] = counts.get(n, 0) + 1
+        multi = sorted(n for n, k in counts.items() if k > 1)
+        if multi:
+            return _fallback(
+                f"fine_tuning mode 2 optimizes each substructure alone, but "
+                f"shared {{lo, hi}} variable(s) {', '.join(multi)} span more "
+                f"than one substructure component; use mode 1 or give each "
+                f"component its own variable")
+
     r1_searchable = (
         any(_comp_searchable(c) for c in lens)
         or isinstance(cfg.source.get("source_x"), Bounds)
@@ -278,6 +362,18 @@ def resolve_fine_tuning(cfg: GladeConfig) -> tuple[Optional[FineTuningSpec], lis
         return _fallback("round 2 has nothing to optimize (no {lo, hi} on any "
                          "substructure component)")
 
+    # advisory (still active): the |mu| headroom prior is a MACRO-ONLY device.
+    # Rounds 2/3 carry the substructure, which is what supplies the missing
+    # |mu| — a trend penalty there fights the substructure it is meant to make
+    # room for, biasing the joint fit away from matching the observed flux.
+    for ri, rlabel in ((1, "round 2"), (2, "round 3")):
+        mt = spec.rounds[ri].mag_trend
+        if mt is not None and mt > 0.0:
+            warnings.append(
+                f"fine_tuning {rlabel} sets mag_trend_coef = {mt:g}: the |mu| "
+                f"trend prior is macro-only and fights the substructure now "
+                f"present; set it to 0 unless you specifically intend it")
+
     return spec, errors, warnings
 
 
@@ -285,15 +381,37 @@ def resolve_fine_tuning(cfg: GladeConfig) -> tuple[Optional[FineTuningSpec], lis
 # per-round config surgery (never mutates the caller's cfg)
 # --------------------------------------------------------------------------- #
 
-def _apply_round(cfg: GladeConfig, r: RoundSpec) -> None:
+def _apply_round(cfg: GladeConfig, r: RoundSpec,
+                 keep_mag_trend: bool = False) -> None:
     cfg.algorithm["OPTIMIZER"] = r.algorithm
-    cfg.algorithm["LOSS_COEF_A"] = float(r.coef_a)
-    cfg.algorithm["LOSS_COEF_B"] = float(r.coef_b)
+    if r.coef_a is not None:
+        cfg.algorithm["LOSS_COEF_A"] = float(r.coef_a)
+    if r.coef_b is not None:
+        cfg.algorithm["LOSS_COEF_B"] = float(r.coef_b)
+    # V0.8 per-round cost function: the round's Loss_<index> block (when the
+    # .dat defines one) becomes this round config's Loss; every round block
+    # is dropped so the single-stage config is directly re-runnable
+    blk = cfg.algorithm.get(f"Loss_{r.index}") if r.index else None
+    for k in ("Loss_1", "Loss_2", "Loss_3"):
+        cfg.algorithm.pop(k, None)
+    if isinstance(blk, CodeBlock):
+        cfg.algorithm["Loss"] = blk
     # round configs are single-stage: drop the pipeline keys so per-stage
     # glade_output .dat files are directly re-runnable and optimize() never
     # sees a nested active fine_tuning
     for k in ("fine_tuning", "fine_tuning_top_k", "fine_tuning_diversity"):
         cfg.algorithm.pop(k, None)
+    # per-round |mu| trend prior. 14-tuple form: the round's explicit MT slot
+    # wins (0 strips the key). Legacy 11-tuple (mag_trend is None): the
+    # standalone mag_trend_coef key survives into round 1 only — substructure
+    # rounds must fit magnifications head-on.
+    if r.mag_trend is not None:
+        if r.mag_trend > 0.0:
+            cfg.algorithm["mag_trend_coef"] = float(r.mag_trend)
+        else:
+            cfg.algorithm.pop("mag_trend_coef", None)
+    elif not keep_mag_trend:
+        cfg.algorithm.pop("mag_trend_coef", None)
 
 
 def _stamp_roles(cfg: GladeConfig) -> None:
@@ -314,7 +432,7 @@ def build_round1_config(cfg: GladeConfig, spec: FineTuningSpec) -> GladeConfig:
     c = copy.deepcopy(cfg)
     c.components = [k for k in c.components if component_role(k) != "substructure"]
     _stamp_roles(c)
-    _apply_round(c, spec.rounds[0])
+    _apply_round(c, spec.rounds[0], keep_mag_trend=True)
     return c
 
 
@@ -362,6 +480,44 @@ def build_round2_config(cfg: GladeConfig, spec: FineTuningSpec,
     """Full config with the chain's macro (all round-1 dims) frozen at its
     seed; substructure keeps the user's ``{lo, hi}`` bounds."""
     c = freeze_dims(cfg, r1_dims, seed_x)
+    _stamp_roles(c)
+    _apply_round(c, spec.rounds[1])
+    return c
+
+
+def _solo_slugs(comps) -> dict:
+    """index -> path/URL-safe stage slug for the mode-2 solo hooks.
+
+    The hook name becomes a directory under the run dir (and a WebUI figure
+    URL), while a .dat component name may contain ANY characters and need not
+    be unique. Unsafe characters collapse to ``_``, names are capped (the
+    stage dir feeds a glafic output prefix with a 100-char C buffer), and
+    collisions are disambiguated with the (unique) component index until
+    every slug is distinct.
+    """
+    slugs = {c.index: (re.sub(r"[^A-Za-z0-9_.-]+", "_", str(c.name))
+                       .strip("._")[:24] or "sub")
+             for c in comps}
+    while True:
+        groups: dict = {}
+        for idx, base in slugs.items():
+            groups.setdefault(base, []).append(idx)
+        dup = {b: idxs for b, idxs in groups.items() if len(idxs) > 1}
+        if not dup:
+            return slugs
+        for b, idxs in dup.items():
+            for idx in idxs:
+                slugs[idx] = f"{b}_{idx}"
+
+
+def build_round2_solo_config(cfg: GladeConfig, spec: FineTuningSpec,
+                             r1_dims, seed_x, sub_index: int) -> GladeConfig:
+    """Mode-2 round-2 config: macro frozen at the chain seed, ONLY the
+    substructure with component index *sub_index* kept (indexes preserved);
+    every other substructure component is removed."""
+    c = freeze_dims(cfg, r1_dims, seed_x)
+    c.components = [k for k in c.components
+                    if component_role(k) != "substructure" or k.index == sub_index]
     _stamp_roles(c)
     _apply_round(c, spec.rounds[1])
     return c
@@ -628,8 +784,37 @@ def _incumbent_result(p3, incumbents: dict, backend, algorithm: str) -> OptResul
     try:
         b = backend if not isinstance(backend, str) else make_backend(backend)
         images = b.compute_images(scene)
-        loss = float(point_source_loss(images, build_obs(p3.cfg),
-                                       LossConfig.from_cfg(p3.cfg)))
+        obs3 = build_obs(p3.cfg)
+        lc3 = LossConfig.from_cfg(p3.cfg)
+        loss = None
+        # score in the AUDITED convention when auto_check is on: the round-3
+        # polish loss came through the in-loop micro-audit, and comparing an
+        # unaudited incumbent against it would let a nonphysical single-root
+        # score win the guard (and then the pipeline). Best-effort: engine
+        # binding when the backend exposes one, else the vendored glafic
+        # binary; on any failure fall back to the plain loss as before.
+        if bool(p3.cfg.algorithm.get("auto_check", True)):
+            try:
+                from ..micro_audit import (checked_point_source_loss,
+                                           find_compact_perturbers,
+                                           make_binary_solver,
+                                           make_binding_solver)
+                if find_compact_perturbers(scene):
+                    solver = None
+                    if getattr(b, "_m", None) is not None:
+                        solver = make_binding_solver(b._m)
+                    else:
+                        import tempfile
+                        solver = make_binary_solver(
+                            tempfile.mkdtemp(prefix="glade_ft_incumbent_"))
+                    if solver is not None:
+                        loss = float(checked_point_source_loss(
+                            images, obs3, lc3, scene, solver))
+            except Exception:  # noqa: BLE001 - the audit is best-effort:
+                loss = None    # fall back to the plain loss below (a mode-2
+                #                combined score of inf would nuke the chain)
+        if loss is None:
+            loss = float(point_source_loss(images, obs3, lc3, scene=scene))
     except Exception:                    # noqa: BLE001 - scoring is best-effort
         loss = float("inf")              # the optimizer's answer wins
     de = DEResult(x=x, fun=loss, nit=0, converged=True, history=[])
@@ -650,6 +835,11 @@ class ChainRecord:
     seed_x: np.ndarray                  # round-1 search-space candidate
     seed_loss: float                    # its round-1 loss
     seed_fitted: dict = field(default_factory=dict)
+    # mode 2 only: one OptResult per solo substructure run, in component order.
+    # ch.round2 then holds the re-assembled combined model scored as an
+    # incumbent (its problem carries the FULL substructure dims, its x their
+    # solo-fitted values), so every downstream consumer reads it unchanged.
+    round2_solo: list = field(default_factory=list)
     round2: Optional[OptResult] = None
     round3: Optional[OptResult] = None
     pruned: bool = False
@@ -678,7 +868,10 @@ class FineTuningResult:
 
 
 # stage_hook(stage, chain_or_None, OptResult) with stage in
-# {'round1', 'round2', 'round3'}; called right after each optimize() returns.
+# {'round1', 'round2', 'round3'} -- plus, under mode 2, one
+# 'round2_<slug>' per solo substructure run (slug = the sanitized,
+# collision-free component name from _solo_slugs; consumers turn stage
+# names into directories). Called right after each optimize() returns.
 StageHook = Optional[Callable[[str, Optional[int], OptResult], None]]
 
 
@@ -715,8 +908,8 @@ def run_fine_tuning(cfg: GladeConfig,
             on_iteration(it, pop, best, energies)
 
     log(f"[fine_tuning] round 1/3: macro only "
-        f"({spec.rounds[0].algorithm}, A={spec.rounds[0].coef_a:g}, "
-        f"B={spec.rounds[0].coef_b:g}; substructure removed)")
+        f"({spec.rounds[0].algorithm}, {_round_loss_desc(spec.rounds[0])}; "
+        f"substructure removed)")
     r1 = optimize(r1_cfg, backend=backend, on_iteration=r1_cb,
                   record_population=False, algorithm=spec.rounds[0].algorithm)
     archive.add(r1.x, r1.loss)
@@ -738,17 +931,61 @@ def run_fine_tuning(cfg: GladeConfig,
               for n, i in enumerate(seed_idx)]
 
     # ---- round 2: freeze macro per chain, fit substructure -----------------
+    from .problem import OptProblem
+    r2 = spec.rounds[1]
+    subs_order = [c for c in cfg.components
+                  if component_role(c) == "substructure"]
     for ch in chains:
-        log(f"[fine_tuning] round 2/3 chain {ch.chain}/{len(chains)}: "
-            f"substructure ({spec.rounds[1].algorithm}, "
-            f"A={spec.rounds[1].coef_a:g}, B={spec.rounds[1].coef_b:g}; "
-            f"macro frozen at seed loss {ch.seed_loss:.6g})")
-        c2 = build_round2_config(cfg, spec, r1.problem.dims, ch.seed_x)
-        ch.round2 = optimize(c2, backend=backend, on_iteration=on_iteration,
-                             record_population=False,
-                             algorithm=spec.rounds[1].algorithm)
-        hook("round2", ch.chain, ch.round2)
-        log(f"[fine_tuning] round 2 chain {ch.chain} loss = {ch.round2.loss:.6g}")
+        if spec.mode == 2:
+            # one solo run per substructure (macro + that component alone),
+            # then re-assemble every solo best into one combined model and
+            # score it -- that combined loss is the chain's round-2 result
+            solo = [s for s in subs_order if _comp_searchable(s)]
+            slugs = _solo_slugs(solo)
+            fixed = [s.name for s in subs_order if not _comp_searchable(s)]
+            if fixed:
+                log(f"[fine_tuning] round 2 chain {ch.chain}: substructure "
+                    f"component(s) {', '.join(fixed)} have no {{lo, hi}} -- "
+                    f"no solo run, they rejoin the combined model as fixed")
+            for k, s in enumerate(solo, start=1):
+                log(f"[fine_tuning] round 2/3 chain {ch.chain}/{len(chains)} "
+                    f"solo {k}/{len(solo)}: '{s.name}' alone ({r2.algorithm}, "
+                    f"{_round_loss_desc(r2)}; macro frozen at seed "
+                    f"loss {ch.seed_loss:.6g}, other substructure removed)")
+                c2s = build_round2_solo_config(cfg, spec, r1.problem.dims,
+                                               ch.seed_x, s.index)
+                res = optimize(c2s, backend=backend,
+                               on_iteration=on_iteration,
+                               record_population=False,
+                               algorithm=r2.algorithm)
+                ch.round2_solo.append(res)
+                hook(f"round2_{slugs[s.index]}", ch.chain, res)
+                log(f"[fine_tuning] round 2 chain {ch.chain} solo "
+                    f"'{s.name}' loss = {res.loss:.6g}")
+            merged = {}
+            for res in ch.round2_solo:
+                merged.update({d.target: d.to_value(res.x[i])
+                               for i, d in enumerate(res.problem.dims)})
+            c2 = build_round2_config(cfg, spec, r1.problem.dims, ch.seed_x)
+            ch.round2 = _incumbent_result(OptProblem(c2), merged, backend,
+                                          r2.algorithm)
+            hook("round2", ch.chain, ch.round2)
+            log(f"[fine_tuning] round 2 chain {ch.chain} combined loss = "
+                f"{ch.round2.loss:.6g} (all substructures together; solo "
+                f"losses are not additive)")
+        else:
+            log(f"[fine_tuning] round 2/3 chain {ch.chain}/{len(chains)}: "
+                f"substructure ({r2.algorithm}, "
+                f"{_round_loss_desc(r2)}; "
+                f"macro frozen at seed loss {ch.seed_loss:.6g})")
+            c2 = build_round2_config(cfg, spec, r1.problem.dims, ch.seed_x)
+            ch.round2 = optimize(c2, backend=backend,
+                                 on_iteration=on_iteration,
+                                 record_population=False,
+                                 algorithm=r2.algorithm)
+            hook("round2", ch.chain, ch.round2)
+            log(f"[fine_tuning] round 2 chain {ch.chain} loss = "
+                f"{ch.round2.loss:.6g}")
 
     # ---- prune: an order of magnitude worse than the best is out -----------
     best2 = min(ch.round2.loss for ch in chains)
@@ -769,7 +1006,6 @@ def run_fine_tuning(cfg: GladeConfig,
     # and kept whenever it beats the optimizer's answer; a skipped (ndim==0)
     # chain gets the same re-scoring so every final_loss compares in the SAME
     # round-3 A/B convention.
-    from .problem import OptProblem
     for ch in survivors:
         incumbents = {d.target: d.to_value(ch.seed_x[i])
                       for i, d in enumerate(r1.problem.dims)}
@@ -789,7 +1025,7 @@ def run_fine_tuning(cfg: GladeConfig,
             continue
         log(f"[fine_tuning] round 3/3 chain {ch.chain}: joint polish "
             f"({spec.rounds[2].algorithm}, +-{spec.perturb * 100:g}%, "
-            f"A={spec.rounds[2].coef_a:g}, B={spec.rounds[2].coef_b:g})")
+            f"{_round_loss_desc(spec.rounds[2])})")
         polished = optimize(c3, backend=backend, on_iteration=on_iteration,
                             record_population=False,
                             algorithm=spec.rounds[2].algorithm)

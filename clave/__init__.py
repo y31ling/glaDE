@@ -101,15 +101,15 @@ def _safe_float(v, default=0.0):
         return default
 
 
-def compute_images(lenses, sources):
+def compute_images(lenses, sources, settings=None):
     glafic = _get_glafic()
     if glafic is None:
         return _mock_images(sources)
     if not lenses or not sources:
         return []
 
-    # Adaptive FOV + pix_poi (shared with GPU path)
-    margin, pix_poi = _fov_params(lenses, sources)
+    # Adaptive FOV + pix_poi (shared with GPU path), gear-dialog overrides applied
+    margin, pix_poi, maxlev = _resolution_params(lenses, sources, settings)
     xmin, xmax, ymin, ymax = -margin, margin, -margin, margin
 
     with _lock:
@@ -121,7 +121,7 @@ def compute_images(lenses, sources):
                     0.3, 0.7, -1.0, 0.7,
                     prefix,
                     float(xmin), float(ymin), float(xmax), float(ymax),
-                    0.01, pix_poi, 5,
+                    0.01, pix_poi, maxlev,
                     0, 0
                 )
                 initialized = True
@@ -226,7 +226,47 @@ def _fov_params(lenses, sources):
     return margin, pix_poi
 
 
-def compute_images_gpu(lenses, sources):
+def _resolution_params(lenses, sources, settings=None, gpu=False):
+    """Effective ``(margin, pix_poi, maxlev)`` for a solve.
+
+    ``settings`` is the optional override from the gear dialog:
+    ``{"pix_poi": float|None, "maxlev": int|None}`` (None/absent = auto).
+    Overridden values are clamped so a hostile combination cannot take down
+    the server: glafic's per-level point tables grow with the FINEST
+    effective grid ``nx_poi * 2^(maxlev-1)`` (empirically 7+ GiB of malloc
+    and minutes of lensmodel() evaluations for pix_poi ~ 3 mas at maxlev 8),
+    so with any manual override the finest grid is capped at 4096 per axis
+    and the level-0 full grid at 1024 per axis, maxlev at 8. A scene with no
+    overrides keeps today's auto behaviour bit-for-bit.
+    """
+    margin, pix_poi = _fov_params(lenses, sources)
+    if gpu:
+        # GPU can afford a slightly coarser initial grid (parallel computation);
+        # the adaptive quad-tree still refines near critical curves.
+        pix_poi = max(0.05, min(0.2, margin / 5.0))
+    maxlev = 5
+    s = settings if isinstance(settings, dict) else {}
+
+    manual = False
+    ml = s.get("maxlev")
+    if ml is not None:
+        try:
+            maxlev = max(1, min(8, int(round(float(ml)))))
+            manual = True
+        except (TypeError, ValueError):
+            pass
+    pp = _safe_float(s.get("pix_poi"), 0.0) if s.get("pix_poi") is not None else 0.0
+    if pp > 0.0:
+        pix_poi = pp
+        manual = True
+
+    if manual:
+        floor = 2.0 * margin * max(1.0 / 1024.0, (2 ** (maxlev - 1)) / 4096.0)
+        pix_poi = min(max(pix_poi, floor, 1e-3), margin)
+    return margin, pix_poi, maxlev
+
+
+def compute_images_gpu(lenses, sources, settings=None):
     """GPU path: uses Rhongomyniad (same API as glafic).
     Only supports single-lens-plane (all lenses same redshift).
     Falls back gracefully for unsupported model types.
@@ -253,17 +293,14 @@ def compute_images_gpu(lenses, sources):
             "GPU mode requires all lenses on the same redshift plane. "
             f"Found z in [{min(zl_vals):.3f}, {max(zl_vals):.3f}].")
 
-    margin, pix_poi_cpu = _fov_params(lenses, sources)
-    # GPU can afford slightly coarser initial grid (parallel computation);
-    # the adaptive quad-tree still refines near critical curves.
-    pix_poi = max(0.05, min(0.2, margin / 5.0))
+    margin, pix_poi, maxlev = _resolution_params(lenses, sources, settings, gpu=True)
     xmin, xmax, ymin, ymax = -margin, margin, -margin, margin
 
     with _rh_lock:
         try:
             rh.init(0.3, 0.7, -1.0, 0.7, "clave_gpu",
                     float(xmin), float(ymin), float(xmax), float(ymax),
-                    0.01, pix_poi, 5, 0, 0)
+                    0.01, pix_poi, maxlev, 0, 0)
             rh.startup_setnum(len(lenses), 0, len(sources))
 
             for i, lens in enumerate(lenses):
@@ -340,10 +377,11 @@ def index():
 
 @bp.route("/api/findimg", methods=["POST"])
 def api_findimg():
-    data    = request.get_json(force=True) or {}
-    lenses  = data.get("lenses",  [])
-    sources = data.get("sources", [])
-    backend = data.get("backend", "cpu")   # "cpu" or "gpu"
+    data     = request.get_json(force=True) or {}
+    lenses   = data.get("lenses",  [])
+    sources  = data.get("sources", [])
+    backend  = data.get("backend", "cpu")   # "cpu" or "gpu"
+    settings = data.get("settings") or {}   # gear dialog: {pix_poi, maxlev}
     if not lenses or not sources:
         return jsonify({"ok": True, "results": [], "backend": backend})
     try:
@@ -352,10 +390,14 @@ def api_findimg():
                 return jsonify({"ok": False,
                                 "error": "GPU backend (Rhongomyniad) not available.",
                                 "backend": "gpu"})
-            results = compute_images_gpu(lenses, sources)
+            results = compute_images_gpu(lenses, sources, settings)
         else:
-            results = compute_images(lenses, sources)
-        return jsonify({"ok": True, "results": results, "backend": backend})
+            results = compute_images(lenses, sources, settings)
+        margin, eff_pp, eff_ml = _resolution_params(
+            lenses, sources, settings, gpu=(backend == "gpu"))
+        return jsonify({"ok": True, "results": results, "backend": backend,
+                        "grid": {"pix_poi": eff_pp, "maxlev": eff_ml,
+                                 "margin": margin}})
     except NotImplementedError as exc:
         return jsonify({"ok": False, "error": str(exc), "backend": backend})
     except Exception as exc:
@@ -380,12 +422,13 @@ def _gnum(v) -> str:
     return f"{float(v):.10g}"
 
 
-def _render_glade_dat(lenses, sources, results):
+def _render_glade_dat(lenses, sources, results, settings=None):
     """Render the Clave scene as a legal glade ``.dat`` document.
 
     Returns ``(content, warnings)``. All parameters are locked to the scene
     values; observations (when Clave has computed images for the first source)
-    are exported with placeholder error columns the user must edit.
+    are exported with placeholder error columns the user must edit. The grid
+    block mirrors the resolution the gear dialog computes with.
     """
     from datetime import datetime
 
@@ -395,7 +438,7 @@ def _render_glade_dat(lenses, sources, results):
     if not lenses:
         raise ValueError("nothing to export: the scene has no lenses")
 
-    margin, pix_poi = _fov_params(lenses, sources)
+    margin, pix_poi, maxlev = _resolution_params(lenses, sources, settings)
     src = sources[0] if sources else None
     src_z = _safe_float(src.get("z"), 2.0) if src else 2.0
     src_x = _safe_float(src.get("x"), 0.0) if src else 0.0
@@ -418,7 +461,7 @@ def _render_glade_dat(lenses, sources, results):
         f"xmax, ymax = {_gnum(margin)}, {_gnum(margin)}",
         "pix_ext = 0.01",
         f"pix_poi = {_gnum(pix_poi)}",
-        "maxlev = 5",
+        f"maxlev = {maxlev}",
         "",
         "# --- source ---",
         f"source_z = {_gnum(src_z)}",
@@ -465,7 +508,8 @@ def _render_glade_dat(lenses, sources, results):
         # a legal point-mode .dat needs the obs arrays -- solve the exported
         # source (the first scene source, or the default written above) now
         try:
-            computed = compute_images(lenses, [{"z": src_z, "x": src_x, "y": src_y}])
+            computed = compute_images(lenses, [{"z": src_z, "x": src_x, "y": src_y}],
+                                      settings)
             if computed:
                 imgs = list(computed[0].get("images", []))
         except Exception as exc:
@@ -515,12 +559,13 @@ def _validate_glade_dat(content: str) -> list[str]:
 @bp.route("/api/export", methods=["POST"])
 def api_export():
     """Export the Clave scene as a legal glade ``.dat`` document."""
-    data    = request.get_json(force=True) or {}
-    lenses  = data.get("lenses",  [])
-    sources = data.get("sources", [])
-    results = data.get("results", [])
+    data     = request.get_json(force=True) or {}
+    lenses   = data.get("lenses",  [])
+    sources  = data.get("sources", [])
+    results  = data.get("results", [])
+    settings = data.get("settings") or {}
     try:
-        content, warnings = _render_glade_dat(lenses, sources, results)
+        content, warnings = _render_glade_dat(lenses, sources, results, settings)
     except ValueError as exc:
         return jsonify({"ok": False, "error": str(exc)})
     return jsonify({"ok": True, "content": content,

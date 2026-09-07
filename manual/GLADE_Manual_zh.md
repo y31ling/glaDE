@@ -1,6 +1,6 @@
 # GLADE 用户手册
 
-**版本 V0.6.0 · 面向 Linux/WSL2 本地安装 · 2026-07**
+**版本 V0.8.0-Crave · 面向 Linux/WSL2 本地安装 · 2026-09**
 
 GLADE（*Gravitational Lensing Analysis and Differential Evolution*，引力透镜分析
 与差分进化）是一个强引力透镜建模工作台。它以本地修改版的 **glafic 2**（Masamune
@@ -484,7 +484,7 @@ FindImage 的结果区 / 结果 API 提供。
 | `Lens` | `Sersic`、`SIE`、`power-law`、`Hernquist`、`Einasto`、`perturbation (shear)`、`Gaussian`（gaupot）、`ahern`、`clus3`、`mpole`、`crline`、`gals`——全部标注 `# GPU-supported` |
 | `Sub-structure` | `point-mass`、`NFW`、`gNFW`、`tNFW`、`analytic NFW`、`King`、`p-jaffe`、`acnfw` |
 | `Extend Source` | `Sersic (extend)`、`Gaussian (extend)`、`top-hat (extend)`、`Moffat (extend)`、`Jaffe (extend)`——延展源轮廓，需要 `extended_file` |
-| `Algorithm parameters` | `DE-CPU`、`DE-GPU`（多出 `gpu_precision`，去掉 `DE_WORKERS`）、`DE-Extend (CPU)`（`W_*` χ² 权重） |
+| `Algorithm parameters` | `DE-CPU`、`DE-GPU`（多出 `gpu_precision`，去掉 `DE_WORKERS`）、`DE-Extend (CPU)`。V0.8 起这些片段末尾附的是一个 `###### Loss` 块（工作区当前启用的损失函数预设，§7.2.1），不再写 `LOSS_COEF_*` / `W_*` 键。 |
 | `MCMC` | `MCMC-GeneralConfig` |
 
 "Lens"和"Sub-structure"只是*写作上的分类*——两者插入的组件元组格式相同，最终
@@ -511,6 +511,22 @@ FindImage 的结果区 / 结果 API 提供。
   转成 Clave 场景并切到 Clave 页。`{lo, hi}` 同样坍缩为代表值；只携带一个点源；
   **当前 Clave 场景会被直接替换，没有确认提示**。
 
+### 5.3.6 设置对话框（⚙，V0.8）
+
+编辑器工具栏原来的"单位设置"图标现在打开一个**设置**对话框，左栏是页面列表，
+对话框四边与栏间分隔条都可拖拽调整（尺寸记在浏览器里）：
+
+- **单位设置**：原有的单位档案表单，行为不变（§6.10）。
+- **损失函数**（V0.8）：写 `.dat` 的 `###### Loss` 块（§7.2.1）。页面上半部是
+  只读的内置变量速查表（跟随界面语言），下半部是带补全和错误标记的代码编辑器；
+  右侧是预设列表（点击载入、＋ 新建、↺ 恢复内置、🗑 删除，标注"内置"与"● 启用"）。
+  顶部的**应用为**选择 `Loss` / `Loss_1` / `Loss_2` / `Loss_3`（后三个是
+  `fine_tuning` 的三轮），旁边显示当前打开文件的模式（点源/延展源）与像数。
+  **Validate** 会在合成数据上试算一次并回报 `OK: Loss = …` 或出错的行；
+  **保存**会存下预设、设为该模式的启用预设，并把围栏块插入（或替换）当前打开
+  的 `.dat`——走编辑器的编辑接口，撤销历史与"未保存"标记都保留。没有打开文件时
+  只保存预设。预设存在 `InputFiles/.cost_functions.json`。
+
 ## 5.4 Clave 页
 
 Clave 是交互式的**点源透镜计算器**：把透镜和源摆到画布上、用鼠标拖动，像的
@@ -529,7 +545,8 @@ WebUI 是深色。
 
 `CLAVE` 标志 · 副标题 · **CPU/GPU 开关**及状态徽章（`CUDA` = GPU 就绪，悬停
 可见 GPU 名；`CPU` = Rhongomyniad 可用但没有 CUDA 设备；`N/A` = Rhongomyniad
-导入失败，开关禁用）· 状态点/文字（`就绪` / `Ready`、`计算中...` /
+导入失败，开关禁用）· **齿轮按钮 ⚙**（分辨率设置，见 §5.4.6，V0.7.3 起）·
+状态点/文字（`就绪` / `Ready`、`计算中...` /
 `Computing...`、`完成` / `Done`）· `中/EN` · 模式按钮 **`实时模式` /
 `Realtime Mode`** ⇄ **`稳定模式` / `Stable Mode`**。
 
@@ -574,10 +591,12 @@ WebUI 是深色。
 
 场景中至少有一个透镜和一个源之后，出现只读的 **`像 Images (n)` /
 `Images (n)`** 面板，列出每个像：`★j  x=…″ y=…″ μ=…`（多个源时按源标注）。
-时间延迟有计算但只出现在导出文件里。`导出数据` / `Export Data` 下载
-`clave_export.txt`——glafic 风格的文本文件，含透镜/源行和像表
-（x、y、μ、时间延迟）。导出是单向的（Clave 不能重新导入它）；场景不跨刷新
-保存。
+**`导出到 GLADE` / `Export to GLADE`**（V0.6.1 起）把场景渲染成一个**合法的
+glade `.dat`**：参数全部锁定为场景值，obs 块由计算出的像自动生成（误差列是
+占位值，拟合前要改成真实测量误差），网格键 `pix_poi`/`maxlev` 取自当前的
+分辨率设置（§5.4.6）。文件保存到 GLADE 工作区（`clave_YYYYMMDD_HHMMSS.dat`；
+独立运行、无 WebUI 文件 API 时退化为浏览器下载），导出前会跑完整校验，未通过
+会 toast 提示。场景本身不跨刷新保存。
 
 ### 5.4.5 GPU 模式注意事项
 
@@ -587,6 +606,24 @@ GPU 模式要求所有透镜在同一红移面（容差 10⁻³），且模型�
 极暗的像偶尔会有出入。落在自动确定的搜索框（± max(0.4″, 2 × 场景尺度)）之外
 的像不会被找到——大分离构型要留意。若编译好的 glafic 模块缺失，CPU 模式会给出
 **假数据**（状态显示 `Mock mode`）——只是占位几何，数值毫无意义。
+
+### 5.4.6 分辨率设置（⚙，V0.7.3）
+
+CPU/GPU 开关右侧的齿轮按钮打开设置弹窗（左侧页签目前只有**分辨率**一页）：
+
+- **自动（默认）**：保持既有行为——`pix_poi` 随视场自适应（CPU 为视场/6、
+  钳制在 0.02–0.15″；GPU 略粗），`maxlev = 5`。全自动时请求与旧版逐位一致。
+- **手动 `pix_poi`**：取消勾选"自动"后直接给出初始点源网格间距（arcsec）；
+  切换到手动时会预填上次实际生效的自动值。
+- **`maxlev`（1–8）**：自适应细化层数。最细有效网格
+  `dp = pix_poi / 2^(maxlev−1)` 在弹窗内实时显示（近距像对要求 dp 细于像对
+  间距）。
+- 弹窗同时显示**上次计算实际使用**的值（服务端钳制后回传）。手动值会被钳制
+  到安全范围：最细有效网格 ≤ 4096×4096、初始网格 ≤ 1024×1024、maxlev ≤ 8
+  ——glafic 的逐层查表内存随最细网格增长，无钳制时几 mas 的初始网格 +
+  maxlev 8 实测要吃 7 GiB 以上内存。
+- 设置保存在浏览器 `localStorage`（键 `clave_settings`），跨会话保留；
+  **应用**后立即重算；**导出的 `.dat`**（§5.4.4）使用同样的生效值。
 
 ---
 
@@ -855,7 +892,9 @@ lint）看到的数字完全相同。
 ## 6.9 配置键完整参考
 
 别名：`lambda` → `lambda_cosmo`，`MISSING_IMG_PENALTY` → `missing_img_penalty`，
-`GPU_PRECISION` → `gpu_precision`。"默认值" = 键缺失时（经确认后）采用的值。
+`GPU_PRECISION` → `gpu_precision`，`CENTER_IMAGE_IGNORE` → `center_image_ignore`，
+`IGNORE_CENTER_MAG` → `ignore_center_mag`，`IGNORE_GLOBAL_MAG` →
+`ignore_global_mag`。"默认值" = 键缺失时（经确认后）采用的值。
 
 **宇宙学与视场**
 
@@ -895,21 +934,27 @@ lint）看到的数字完全相同。
 | `EARLY_STOPPING` | True | 最优损失停滞时提前结束 |
 | `EARLY_STOP_PATIENCE` | 30 | 连续多少代在容差内才停止 |
 
-**损失（点源路径）** —— `Y = LOSS_COEF_A·χ²_pos + LOSS_COEF_B·χ²_mag + penalty`（§7.2）
+**损失（点源路径）** —— 默认公式 `Y = LOSS_COEF_A·χ²_pos + LOSS_COEF_B·χ²_mag + penalty`；V0.8 起可用 `###### Loss` 块把它整个换掉（§7.2、§7.2.1）
 
 | 键 | 默认值 | 含义 |
 |---|---|---|
 | `LOSS_COEF_A` | 4 | 位置 χ² 的权重 |
 | `LOSS_COEF_B` | 1 | 放大率 χ² 的权重 |
 | `LOSS_PENALTY_PL` | 10000 | 位置残差超过其 1σ 的像，每个附加的线性惩罚系数 |
+| `Loss`、`Loss_1`、`Loss_2`、`Loss_3` | 缺失 | **不是普通键**，而是 V0.8 的 `######` 围栏代码块（§7.2.1）。`Loss` 定义整个运行的损失函数，`Loss_1`/`Loss_2`/`Loss_3` 分别用于 `fine_tuning` 的第 1/2/3 轮。存在时覆盖上面三个旧键（旧键仍可作为块内变量读取）。这四个名字自 V0.8 起为保留名，老 `.dat` 若用作自定义变量必须改名。 |
+| `mag_trend_coef` | 0.0 | 单侧 \|μ\| 余量先验（V0.7.2）：`coef · Σ max(0, \|μ_pred\| − \|μ_obs\|)`——只罚"预测比观测更亮"，反向不罚。必须为有限数 ≥ 0；0 = 关闭（逐位一致）。这是**宏观**先验：在 `fine_tuning` 下只作用于第 1 轮（14 元组可逐轮指定）。别名 `MAG_TREND_COEF`。 |
 | `missing_img_penalty` | 0.0 | 每缺一个像的惩罚。0 = 产生的像比观测少的候选被硬性拒绝；> 0 = 按已有的像打分，再加 `(n_obs − n_pred) × penalty`，给 DE 一个走向完整像数的梯度。 |
+| `center_image_ignore` | True | 中心像条件规则（V0.7.3）：离宏观透镜中心最近的预测像仅当 \|μ\| < `ignore_center_mag` 才丢弃；更亮的中心像视作真实多余像（候选在像数检查中被拒绝）。False = 恢复 V0.7.3 之前"恰多一个像时无条件丢最暗"的规则。 |
+| `ignore_center_mag` | 0.1 | 上述中心像丢弃的 \|μ\| 阈值（严格小于）。 |
+| `ignore_global_mag` | 0.0 | 任何 \|μ\| 低于该值的预测像在一切计数逻辑之前先被丢弃（0 = 关闭）。微像审计的簇 Σ\|μ\| 永不经过此过滤。 |
 | `abs_mag` | True | 用绝对值比较（和绘制）放大率——对宇称不敏感。`False` 恢复 V0.5 之前的带符号行为（逐位一致）。 |
+| `auto_check` | True | 优化期微像审计：落在紧凑扰动体触发半径内的匹配像改用簇 Σ\|μ\| 计分。`False` = 关闭（逐位恢复 V0.7 之前行为）。`2`（V0.7.3）= 审计照常但换用**严格**门限：仅当候选的普通 loss *严格低于上一代最优*（对 BIPOP-CMA-ES 等重启型优化器，参照值是本次运行跨重启的历史最优）**且** 固定口径 χ²（1·χ²_pos + 1·χ²_mag）≤ 300 时才做微解——门限作用于**实际**匹配值，取代默认的乐观下界（触发像放大率项抹零）。默认下界在所有像都落在触发区时会完全失效（如 `king` 核半径几十 mas：每个候选全审，每代慢 ~7 倍），`2` 专治这种场景。代价：单根比观测暗、要靠混合增亮才成立的真解不再被优化期救回。最终胜者在报告层仍无条件审计，MCMC 两种模式下都对每个 walker 无条件审计（严格门限完整作用于批量 GPU 轨道；CPU 轨道只有 χ² 一半——多进程下没有跨候选最优可比）。 |
 
 **分轮精调** —— 宏观 → 子结构 → 联合抛光（§7.9）
 
 | 键 | 默认值 | 含义 |
 |---|---|---|
-| `fine_tuning` | 缺失 = 关闭 | 11 元组 `(activate, algo1, A1, B1, algo2, A2, B2, algo3, perturb, A3, B3)`，或单个字面量 `False`。启用后以 §7.9 的分轮流水线取代单次全局搜索：第 1 轮删掉所有子结构组件，只拟合用户设为可优化的宏观参数（主透镜 + 源），保留 `fine_tuning_top_k` 个彼此不同的盆地作为独立链；第 2 轮把每条链的宏观参数（含源）冻结在其种子上，只拟合子结构；第 3 轮先淘汰第 2 轮损失超过最优 10× 的链，再把**每一个**透镜/子结构/源参数——无论用户原来固定还是可优化——在链当前值的 `value·(1 ± perturb)` 窄盒内重新放开并抛光；幸存链中损失最低者胜出。`algoN` = `'DE'` / `'BIPOP-CMA-ES'` / `'jSO'`（**不**支持 amoeba）；`AN`/`BN` 只在对应轮次覆盖 `LOSS_COEF_A`/`LOSS_COEF_B`。透镜 vs 子结构的划分：显式 `Nl`/`Ns` 下标后缀优先，否则按模型的 schema 类别。以下情况回退为普通单次运行并给出警告：没有主透镜、没有子结构、第 1 或第 2 轮无可优化参数、延展源（FITS）模式、或某个共享 `{lo,hi}` 变量同时横跨透镜与子结构。第 3 轮细则：红移/`hubble` 保持原有的可优化性；原本固定的精确零保持固定，原本可优化的零回退为 `±perturb·(hi−lo)` 半宽；窄盒还会与用户原始 `{lo,hi}` 求交（对原本可优化的参数），并一律钳制到引擎的硬性定义域（椭率 < 1、Sersic n ∈ [0.06, 20]、幂律 γ ∈ (1, 3) 等）——钳制后塌缩的盒子让该参数保持固定。第 3 轮只可能让链变好：现任解（盒心）会按第 3 轮目标重新打分，抛光打不过就保留现任解；被跳过的链同样重新打分，因此所有链的最终损失都在同一 `A3`/`B3` 口径下可比。各阶段输出写入运行目录下的 `ft_round1/`、`ft_round2_chain<n>/`、`ft_round3_chain<n>/`——各自保留该轮自己的损失口径，其中的 `glade_output_*.dat` 是可直接重跑的*单阶段*输入（带显式 `Nl`/`Ns` 后缀、不含 `fine_tuning` 键）；胜出者的最终损失（status.json、`best_params.txt`、三联图、glafic 验证）会换算回 `.dat` 自身的 `LOSS_COEF_A`/`LOSS_COEF_B` 口径，随后照常走三联图/验证/MCMC 流程（MCMC 种子会被裁剪回用户原始区间内）。这三个键名（连同大写别名）自 V0.7.1 起为保留名——老 `.dat` 若把它们用作自定义变量必须改名。库调用走 `glade.run_fine_tuning(cfg, backend=...)`；普通 `glade.optimize()` 只跑单阶段，遇到激活的 `fine_tuning` 键会给出警告。别名 `FINE_TUNING`。 |
+| `fine_tuning` | 缺失 = 关闭 | V0.8 起推荐 **5 元组** `(mode, algo1, algo2, algo3, perturb)`——不带 A/B 系数，每轮的损失取该轮的 `Loss_1`/`Loss_2`/`Loss_3` 块（缺则用文件的 `Loss` 块，再退到旧公式与文件自己的 `LOSS_COEF_A`/`LOSS_COEF_B`）。旧的 **11 元组** `(mode, algo1, A1, B1, algo2, A2, B2, algo3, perturb, A3, B3)` 与 **14 元组**（每轮 `B` 之后再加一个 `MTn` = 该轮的 `mag_trend_coef`）照旧接受、行为不变。也可以是单个字面量 `0`/`False`。首元素 `mode` = 0/1/2（`True`/`False` 等价于 1/0）：0 = 关闭；1 = 联合第 2 轮；2 = 逐个子结构单独第 2 轮。启用后以 §7.9 的分轮流水线取代单次全局搜索：第 1 轮删掉所有子结构组件，只拟合用户设为可优化的宏观参数（主透镜 + 源），保留 `fine_tuning_top_k` 个彼此不同的盆地作为独立链；第 2 轮把每条链的宏观参数（含源）冻结在其种子上，只拟合子结构——`mode = 1` 所有子结构在同一联合搜索中一起拟合；`mode = 2` 按组件顺序逐个单独拟合（宏观 + 该子结构，其余子结构整个移除；无 `{lo,hi}` 的子结构跳过单独轮、以固定值回到组合模型），跑完后把各单独最优重新组装成一个组合模型并打分（`auto_check` 开启时含微像审计）——该组合损失（`A2`/`B2` 口径）才是这条链的第 2 轮损失（单独损失不可相加：每次单独拟合面对全部像但缺少其它扰动体），单独阶段存档于 `ft_round2_<组件名>_chain<n>/`；第 3 轮先淘汰第 2 轮损失超过最优 10× 的链，再把**每一个**透镜/子结构/源参数——无论用户原来固定还是可优化——在链当前值的 `value·(1 ± perturb)` 窄盒内重新放开并抛光；幸存链中损失最低者胜出。`algoN` = `'DE'` / `'BIPOP-CMA-ES'` / `'jSO'`（**不**支持 amoeba）；`AN`/`BN` 只在对应轮次覆盖 `LOSS_COEF_A`/`LOSS_COEF_B`。透镜 vs 子结构的划分：显式 `Nl`/`Ns` 下标后缀优先，否则按模型的 schema 类别。以下情况回退为普通单次运行并给出警告：没有主透镜、没有子结构、第 1 或第 2 轮无可优化参数、延展源（FITS）模式、某个共享 `{lo,hi}` 变量同时横跨透镜与子结构、或（仅 `mode = 2`）某个共享变量横跨多个子结构组件（各单独轮会各自拟合一份）。第 3 轮细则：红移/`hubble` 保持原有的可优化性；原本固定的精确零保持固定，原本可优化的零回退为 `±perturb·(hi−lo)` 半宽；窄盒还会与用户原始 `{lo,hi}` 求交（对原本可优化的参数），并一律钳制到引擎的硬性定义域（椭率 < 1、Sersic n ∈ [0.06, 20]、幂律 γ ∈ (1, 3) 等）——钳制后塌缩的盒子让该参数保持固定。第 3 轮只可能让链变好：现任解（盒心）会按第 3 轮目标重新打分，抛光打不过就保留现任解；被跳过的链同样重新打分，因此所有链的最终损失都在同一 `A3`/`B3` 口径下可比。各阶段输出写入运行目录下的 `ft_round1/`、`ft_round2_chain<n>/`、`ft_round3_chain<n>/`——各自保留该轮自己的损失口径，阶段一完成便渲染各自的 `result.png` 三联图，其中的 `glade_output_*.dat` 是可直接重跑的*单阶段*输入（带显式 `Nl`/`Ns` 后缀、不含 `fine_tuning` 键）；胜出者的最终损失（status.json、`best_params.txt`、三联图、glafic 验证）会换算回 `.dat` 自身的 `LOSS_COEF_A`/`LOSS_COEF_B` 口径，随后照常走三联图/验证/MCMC 流程（MCMC 种子会被裁剪回用户原始区间内）。这三个键名（连同大写别名）自 V0.7.1 起为保留名——老 `.dat` 若把它们用作自定义变量必须改名。库调用走 `glade.run_fine_tuning(cfg, backend=...)`；普通 `glade.optimize()` 只跑单阶段，遇到激活的 `fine_tuning` 键会给出警告。别名 `FINE_TUNING`。 |
 | `fine_tuning_top_k` | 3 | 整数 ≥ 1——第 1 轮保留多少个彼此不同的盆地作为独立链。别名 `FINE_TUNING_TOP_K`。 |
 | `fine_tuning_diversity` | 0.1 | 取值 (0, 1]——至少有一个搜索维度相差 ≥ 该维区间宽度的这个比例时，两个候选才算不同盆地（归一化 L∞ 距离）。别名 `FINE_TUNING_DIVERSITY`。 |
 
@@ -938,7 +983,9 @@ lint）看到的数字完全相同。
 | `MCMC_NSTEPS` | 2000 | 每个 walker 的步数 |
 | `MCMC_BURNIN` | 300 | 丢弃的开头步数 |
 | `MCMC_THIN` | 2 | burn-in 之后每 N 步保留一步 |
-| `MCMC_PERTURBATION` | 0.01 | de+mcmc 模式下 walker 围绕 DE 最优点的初始散布（占各维区间宽度的比例） |
+| `MCMC_PERTURBATION` | 0.01 | de+mcmc 模式下 walker 围绕 DE 最优点的初始散布（占各维区间宽度的比例）。**≤ 0（V0.8）= 自动定球**：按 1e-2…1e-6 的阶梯逐个试，取仍满足"中位 walker 对数似然 ≥ 种子 − ndim/2"的最大者；同时它是 `MCMC_INIT_COV` 的开关。 |
+| `MCMC_MOVES` | `'stretch'` | 系综移动（V0.8）。`'stretch'`（`''`/`'default'`/`'none'` 同义）= 此前的 emcee StretchMove；`'de'` = `0.9×DEMove(gamma0=0.10) + 0.1×DEMove(gamma0=1.0)` 混合，实测 20/26 维宽先验链每步有效样本 1.7–2.1 倍。不提供 snooker（emcee 3.1.6 的 `DESnookerMove` 归一化有误，会压窄边缘分布）。非法值在运行时报错，没有 validate 期守卫。 |
+| `MCMC_INIT_COV` | 缺失 | 初始 walker 云的形状（V0.8）。`'laplace'` = 用似然自身的曲率：有限差分 Hessian 给方向、沿各方向剖面行走给宽度；其它值当作已有链的 HDF5 路径，用其样本协方差播种。两者最后都解一个尺度，使典型 walker 比种子低约 ndim/2。**仅在 `MCMC_PERTURBATION ≤ 0` 且本次运行有种子（DE 最优或 `--seed-params`）时生效**。 |
 | `MCMC_WORKERS` | 1 | 似然计算的 CPU 池；−1 = 全部核心，**只在真正的前台终端中安全**（§7.7）；批量 GPU 路径忽略 |
 | `MCMC_PROGRESS` | True | 进度条（仅库调用；WebUI 运行打印步数行代替） |
 | — | — | **没有 `MCMC_SEED`**；`DE_SEED` 只决定 walker 初始化，采样器本身不设种子，因此链不能精确复现 |
@@ -977,6 +1024,11 @@ lint）看到的数字完全相同。
 # 7 拟合引擎与算法
 
 ## 7.1 差分进化（DE）
+
+> **jSO 专题调查：**jSO 是沿 JADE → SHADE → L-SHADE → iL-SHADE 演化而来的
+> 成功历史自适应 DE。其 current-to-pbest-w/1、旧父代档案、\(F/CR\) 记忆、
+> 线性缩群，以及与本节 SciPy DE 的逐项区别，见
+> [《GLADE jSO 算法调查报告》](jSO_Algorithm_Investigation_zh.md)。
 
 **它是什么。** DE 是一种*全局*、不需要导数的优化算法。它维护一整个候选参数向量
 的*种群*；每一*代*中，为每个成员构造一个试探解——把两个随机成员的差按比例加到
@@ -1018,12 +1070,95 @@ Y = LOSS_COEF_A · χ²_pos + LOSS_COEF_B · χ²_mag + penalty
   *整个*残差 Δᵢ 是线性的，因此 Δᵢ 一越过 σᵢ 就会跳变式地生效：把位置强力推向
   1σ 以内。
 
-**像数规则。** 模型恰好比观测多一个像时，丢掉最暗的那个（视作尖峰轮廓的中心
-退放大像）。多出更多 ⇒ 候选直接判死（损失 10¹⁵）。比观测*少*：默认同样判死，
-**除非** `missing_img_penalty > 0`——此时按它已有的像打分，再加
+**像数规则。** 选像先做两道可选的放大率截断（V0.7.3）：`ignore_global_mag > 0`
+时，任何 |μ| 低于该值的预测像先被丢弃；`center_image_ignore = True`（默认）时，
+离宏观透镜中心最近的那个像**仅当** |μ| < `ignore_center_mag`（默认 0.1）才被
+丢弃——更亮的中心像会被当作真实的多余像，候选随后在像数检查中被拒绝（"这么亮
+的中心像早该被观测到"）。透镜中心逐候选取首个 lens 角色组件的真实 (x, y)
+（`Nl`/`Ns` 后缀优先，其次 schema 类别）；无场景的旁路退回配置层中点。
+`auto_check` 路径上，紧凑扰动体触发半径内的像豁免全局截断（那里的暗单根可能
+藏着亮的微像簇）。`center_image_ignore = False`
+恢复 V0.7.3 之前的规则：恰好多一个像时无条件丢掉最暗的那个。截断之后仍有多余
+⇒ 候选直接判死（损失 10¹⁵）。比观测*少*：默认同样判死，**除非**
+`missing_img_penalty > 0`——此时按它已有的像打分，再加
 `(n_obs − n_pred) × missing_img_penalty`。这种"分级"模式把悬崖变成坡，让 DE
 有梯度可爬向完整像数；当好候选总在早期被整批拒绝时推荐打开。（合适的量级在
-点源与延展源路径不同——换模式时需要重调。）
+点源与延展源路径不同——换模式时需要重调。）微像审计的簇 Σ|μ| 不经过任何一道
+截断。
+
+### 7.2.1 自定义损失函数（`######` Loss 块，V0.8）
+
+上面的公式只是**默认**损失。从 V0.8 起，`.dat` 可以把损失函数直接写成一小段
+Python：
+
+```
+######
+# 位置 chi2 + 放大率 chi2，再对超出 1σ 的像每 mas 罚 10
+Loss = chi2_pos + chi2_mag + sum(
+    10.0 * max(delta_pos[i] - obs_pos_sigma[i], 0.0) for i in range(n_img))
+######
+```
+
+- **围栏**是一整行 6 个及以上 `#`（首尾空白允许）。围栏之间是真正的 Python，
+  不参与 `.dat` 语法——里面的 `#` 就是 Python 注释。文件其余部分行号不变，
+  报错仍指向 `.dat` 的物理行号。
+- 块里**必须且只能**给 `Loss` 赋值（`Loss_1`/`Loss_2`/`Loss_3` 对应 `fine_tuning`
+  的三轮，见 §7.9）。可以多行、可以用中间变量、可以循环。
+- 命名空间 = 下表的内置变量 + `np`、`math`、`INVALID` + 一小撮白名单 builtins；
+  `import` 与双下划线名在解析期就被拒绝。这是防手滑，不是安全沙箱——`.dat` 是
+  你自己的输入文件。
+- `Loss = INVALID` 主动否决该候选；块抛异常同样按否决处理（loss = 10¹⁵）并打印
+  一次警告；返回非有限值则静默否决。
+- 块在**校验期**就会被编译并在合成数据上试算一次，写错的损失函数在运行开始前
+  就会报出来。
+
+**内置变量（点源路径）**
+
+| 组 | 名字 |
+|---|---|
+| 标量 | `chi2_pos`、`chi2_mag`、`penalty`、`mag_trend`、`mag_trend_raw`、`n_img`、`n_pred`、`n_missing` |
+| 键值 | `LOSS_COEF_A`、`LOSS_COEF_B`、`LOSS_PENALTY_PL`、`mag_trend_coef`、`abs_mag`、`missing_img_penalty` |
+| 逐像数组 | `obs_pos_x/y`、`obs_pos_sigma`、`obs_mag`、`obs_mag_err`、`pred_pos_x/y`、`pred_mag`、`delta_pos`、`delta_x/y`、`chi2_pos_img`、`chi2_mag_img`、`matched` |
+| 逐像标量 | `obs_img{k}_*`、`pred_img{k}_*`、`delta_img{k}`、`chi2_pos_img{k}`（k = 1…n_img） |
+
+此外还有**本文件自己的模型参数**：`<组件名>_<参数名>`（如 `anfw1_c`、
+`sie1_sigma`）、`<组件名>_z`，以及 `source_x` / `source_y` / `hubble`——都是该
+候选的当前值，于是可以把关于模型本身的先验或惩罚直接写进损失。组件名会转成
+合法标识符（`2nd-lens` → `c_2nd_lens`），重名的加 `_2`、`_3`；与内置变量撞名时
+内置的优先；写错的名字在校验期就报 `bad_loss`。
+
+延展源（FITS）模式换成 glafic 的 `c2calc` 分量：`pos`、`flux`、`td`、`prior_pt`、
+`pixel`、`prior_ext`、`prior_lens`、`penalty`，外加权重 `W_*`。带逐条说明、
+跟随界面语言的完整清单在 WebUI 的 设置 › 损失函数 页顶部，或用
+`glade.loss_variables()` 取。
+
+块**不**负责选像：像的筛选、像数检查（上面的"像数规则"）以及
+`n_missing × missing_img_penalty` 都在块之外完成——块只回答"匹配好之后怎么
+打分"。
+
+**优先级**（载入时确定；运行开始会打印一行 `[loss] cost function: …` 说明用的是
+哪一个）：
+
+1. `.dat` 里的 `Loss` 块；
+2. 否则，显式写出的旧键（`LOSS_COEF_A`/`LOSS_COEF_B`/`LOSS_PENALTY_PL`，延展源
+   是 `W_*`）——仍然是老公式，但多一条弃用警告；
+3. 否则，工作区预设注册表里当前启用的预设；
+4. 否则，内置 `legacy` 预设 = 老公式。
+
+只要不写块、也不改启用预设，数值与 V0.7 **逐位一致**：AST 形状等于老公式的块会
+被识别出来并走原生 numpy 路径，不会逐候选执行 Python。
+
+**预设**存放在 `InputFiles/.cost_functions.json`（就近查找，与单位档案同规则），
+内置 `legacy` / `simple` / `hinge`（点源）与 `legacy_ext` / `simple_ext`（延展
+源），默认启用 `legacy` / `legacy_ext`。在 WebUI 的 设置 › 损失函数（§5.3.6）里
+可以编辑、试算、保存预设，并一键把围栏块插进当前打开的 `.dat`。Python 侧见
+§9.2 的 `glade.set_loss` / `check_loss` / `insert_loss`。
+
+同一个损失函数作用于全部轨道：CPU DE / BIPOP-CMA-ES / jSO、批量 GPU、微像审计、
+MCMC、calcimage、glafic 验证与结果三联图；`glade_output_*.dat` 会把块原样导出，
+所以结果文件是自洽的、可直接重跑。两点注意：带围栏块的 `.dat` **不能**被 V0.8
+之前的 GLADE 读取；老文件里当分隔线用的整行 `######` 现在会被当成围栏开头
+（未闭合即语法错）。
 
 ## 7.3 后端
 
@@ -1140,6 +1275,35 @@ walker 都找不到，运行会中止，并明确提示你改用 `de+mcmc` 或�
   （Sersic/NFW……）要几十分钟；延展源 MCMC 在 CPU 上*慢得多*（每个 walker 每步
   一次完整的 glafic 求值）——`MCMC_NSTEPS` 保守一点，或者用 `de+mcmc` + GPU。
 
+### 7.5.5 断点续跑、移动与初始化（V0.8）
+
+**断点续跑。** 点源 MCMC 每一步都会刷入 HDF5，默认写在运行目录下的
+`mcmc_chain.h5`（`runjob.py --checkpoint PATH` 可改路径）。文件已存在就自动
+续跑：不重放历史、不重新播种 walker——emcee 的后端保存的就是当前系综和随机数
+状态，因此续出来的链与"一次跑完没被打断"的链相同；被抢占的机器最多丢一步。
+文件里带一个 `glade_fingerprint` 属性，是先验区间、损失配置、网格、宇宙学与
+每一维定义的哈希；指纹或 `(walkers, ndim)` 对不上会**硬报错**（提示把旧文件挪
+走），而不是把两条不同的后验悄悄拼在一起。步数已经跑够则只重新出图和汇总。
+延展源 MCMC 不落盘。此功能需要 `h5py`。
+
+**移动。** `MCMC_MOVES = 'de'` 把默认的 StretchMove 换成
+`0.9×DEMove(gamma0=0.10) + 0.1×DEMove(gamma0=1.0)` 混合。StretchMove 的接受率
+约按 `1.32/√ndim` 下降、自相关时间随维数线性增长，二十几维以上就很吃力；实测
+20/26 维的宽先验链上，`'de'` 每步的有效样本是 1.7–2.1 倍。`gamma0 = 1.0` 那 10%
+是唯一能跨盆地的成分，尽管接受率几乎为零仍然保留。
+
+**初始化。** `MCMC_PERTURBATION ≤ 0` 表示"自动定初始球"；此时若本次运行有种子
+（DE 最优，或 `--seed-params`），还可以用 `MCMC_INIT_COV` 指定球的**形状**：
+`'laplace'` 用似然自身的曲率（有限差分 Hessian 给方向、剖面行走给宽度），或给
+一条已有链的 HDF5 路径、用其样本协方差。各向同性的球需要靠一次次 stretch 才能
+"长"进相关方向，这正是这里 burn-in 的主要开销——实测一个 26 维模型的 τ 从 338
+降到 55。
+
+**研究用接口（不对应 `.dat` 键）。** `core/mcmc/moves.py` 的 `LocalDEMove`
+（差分向量只取自 k 个最近邻 walker，带精确的 Hastings 修正）与
+`core/mcmc/shear.py` 的 `ShearMap` / `ShearedLogProb`（单位雅可比的"拉直"重参数
+化，用导频链拟合）只能从 Python 调用，`MCMC_MOVES` 不接受它们。
+
 ## 7.6 延展源拟合
 
 配置里设置了 `extended_file`（观测 FITS 图像）或含任何 `ext*` 组件时，运行
@@ -1214,7 +1378,14 @@ GLADE 的总值，相对差 > 5 % 警告）。
    宏观模型形成的像可能比观测少——若第 1 轮总被硬性拒绝清空，考虑
    `missing_img_penalty > 0`（或第 1 轮 `B1 = 0`）。
 2. **子结构。** 每条链把宏观参数（含源）冻结在种子上，只拟合子结构的
-   `{lo,hi}` 参数。
+   `{lo,hi}` 参数。`mode = 1`：所有子结构在同一联合搜索里一起拟合。
+   `mode = 2`：按组件顺序逐个单独拟合——每次只保留宏观 + 一个子结构（其余
+   子结构整个移除），维度小得多、更不容易被高维搜索淹没；没有 `{lo,hi}` 的
+   子结构跳过单独轮，以固定值参与组合。所有单独轮跑完后，把各自的最优解
+   重新组装成一个组合模型并打分（`auto_check` 开启时经过微像审计）；这个
+   组合损失（`A2`/`B2` 口径）才是链的第 2 轮损失——单独损失不可相加：每次
+   单独拟合面对的是全部观测像，但其它扰动体不在场，扰动体之间的相互作用
+   要到组合打分和第 3 轮联合抛光才被考虑。
 3. **联合抛光。** 先淘汰比最优差 10× 以上的链；幸存者把*所有*透镜/子结构/源
    参数——包括用户原本固定的——在 `value·(1 ± perturb)` 窄盒内重新放开并抛光。
    窄盒带护栏：原本可优化的参数会与你的原始 `{lo,hi}` 求交，并且一律钳制到
@@ -1224,16 +1395,25 @@ GLADE 的总值，相对差 > 5 % 警告）。
    可比）。损失最低的链胜出（第二名若在 2× 以内会被点名：数据可能区分不了这
    两个解）。
 
-每一轮可以指定自己的算法（`DE` / `BIPOP-CMA-ES` / `jSO`——不含 amoeba）和损失
-权重 `AN`/`BN`；预算仍来自各算法的 `DE_*`/`CMAES_*`/`JSO_*` 键。各阶段结果存档
-在 `ft_round1/`、`ft_round2_chain<n>/`、`ft_round3_chain<n>/`——各含
-`best_params.txt`（用该轮自己的 `AN`/`BN` 口径）和一份可单独重跑该阶段的
-`glade_output_*.dat`（带显式 `Nl`/`Ns` 后缀、不含 `fine_tuning` 键）。胜出者的
+每一轮可以指定自己的算法（`DE` / `BIPOP-CMA-ES` / `jSO`——不含 amoeba），V0.8
+起还可以指定自己的**损失函数**：用 5 元组时，第 n 轮由文件的 `Loss_<n>` 块打分
+（§7.2.1），缺则退到普通的 `Loss` 块，再退到旧公式——于是第 1 轮可以只按位置拟
+合宏观，第 2 轮再按放大率拟合子结构。（旧的 11/14 元组带的是逐轮 `AN`/`BN`，
+只对旧公式有意义。）预算仍来自各算法的 `DE_*`/`CMAES_*`/`JSO_*` 键。各阶段结果存档
+在 `ft_round1/`、`ft_round2_chain<n>/`、`ft_round3_chain<n>/`（`mode = 2` 时
+每个单独轮另存 `ft_round2_<组件名>_chain<n>/`，`ft_round2_chain<n>/` 存重新
+组装后的组合模型；组件名会先转成文件系统安全字符、截断到 24 字符，重名时
+以组件下标区分）——各含
+`best_params.txt`（用该轮自己的 `AN`/`BN` 口径）、一份可单独重跑该阶段的
+`glade_output_*.dat`（带显式 `Nl`/`Ns` 后缀、不含 `fine_tuning` 键），以及该
+阶段自己的 `result.png` 三联图（阶段一完成就渲染，WebUI 结果区会随各阶段
+逐一展示；渲染失败只在日志告警，不影响流水线继续）。胜出者的
 最终损失（`status.json`、`best_params.txt`、三联图、glafic 验证）会换算回你
 `.dat` 自身的 `LOSS_COEF_A`/`LOSS_COEF_B` 口径，读起来和普通运行没有两样；
 MCMC 仍在用户*原始*的 `{lo, hi}` 区间上采样（种子会被裁剪进区间内）。前提条件
 不满足时（没有主透镜、没有子结构、第 1 或第 2 轮无可优化参数、FITS 延展源模式、
-共享变量横跨透镜与子结构），GLADE 会警告并回退为普通单次运行。两条备注：这三
+共享变量横跨透镜与子结构、或 `mode = 2` 下共享变量横跨多个子结构组件），
+GLADE 会警告并回退为普通单次运行。两条备注：这三
 个键名（连同大写别名）自 V0.7.1 起为保留名，老 `.dat` 若把它们用作自定义变量
 必须改名；Python 侧请用 `glade.run_fine_tuning(cfg, backend=...)`——普通
 `glade.optimize()` 只跑单阶段，遇到激活的 `fine_tuning` 键只会给出警告。
@@ -1253,6 +1433,9 @@ MCMC 仍在用户*原始*的 `{lo, hi}` 区间上采样（种子会被裁剪进�
 | `best_params.txt` | DE / 延展源 / amoeba | 最优拟合参数（§8.3） |
 | `result.png` | 成功时 | 三联图（点源运行，§8.4）、观测/模型/残差图（延展源运行，§8.5）或 amoeba 三联图 |
 | `mcmc_corner.png`、`mcmc_trace.png`、`mcmc_summary.txt` | 跑了 MCMC | 后验图 + 百分位表（§8.6） |
+| `mcmc_chain.h5` | 跑了点源 MCMC（V0.8） | emcee 的 HDF5 后端：每步落盘，再次运行同一目录即自动续跑（§7.5.5） |
+| `mcmc_chain.npy`、`mcmc_tau.npy` | 跑了 MCMC（V0.8） | 未裁剪的原始链 `(steps, walkers, dims)` 与逐参数积分自相关时间 |
+| `ft_round1/`、`ft_round2[_<组件名>]_chain<n>/`、`ft_round3_chain<n>/` | `fine_tuning` | 各阶段自己的 `best_params.txt`、`result.png` 与可单独重跑的 `glade_output_*.dat`（§7.9） |
 | `iterations/iteration_%04d.png` | `Draw_Graph = 1`（默认） | DE 种群角图帧（§8.7） |
 | `best_crit.dat` / `best_ext_crit.dat` | 画图时 | 图中用到的 glafic 临界线线段 |
 | `glafic_verify.input`、`glafic_verify_point.dat`（延展源：`glafic_extverify*`） | `glafic_verified = True` | 验证产物（§7.8） |
@@ -1341,7 +1524,9 @@ model` 或 `glafic amoeba result chi²=…`）。
 
 **`mcmc_summary.txt`** —— 表头含后端和接受率，然后每参数一行：
 `name = p50 [p16, p84]`——后验中位数和 ±1σ 区间，**在搜索空间中（质量是
-log₁₀）**。
+log₁₀）**。V0.8 起表头还记录链的形状、burn-in、是否有种子以及 tau / ESS，每行
+末尾多一列 `tau=…`；按 log₁₀ 采样的维度改写作 `log10(name) = … # name = <线性
+值>`，不会再被误读成线性质量——按老格式解析该文件的脚本需要适配。
 
 退化的链（接受率 ≈ 0）可能画不出角图；运行会继续并记录
 `[warn] corner plot skipped: …`——这种运行的"后验"应视为无效（§7.5.4）。
@@ -1388,6 +1573,10 @@ python webui/runjob.py \
   一致——唯 `job.log` 除外，它来自 WebUI 的 `tee` 包装：想要的话自己接管输出
   （`… | tee runs/manual_cpu/job.log`）。（`--force` 只为接口对称而保留；
   命令行运行不弹确认、直接采用默认值。）
+- MCMC 专用（V0.8）：`--checkpoint PATH` 指定链的 HDF5 断点文件，默认是运行目录
+  下的 `mcmc_chain.h5`；文件已存在即自动续跑（§7.5.5）。`--seed-params
+  <best_params.txt>` 让纯 `mcmc` 模式从既有最优解出发，而不是均匀先验——缺项退回
+  盒心并告警，越界值会被裁剪并高声警告。两个开关目前只在命令行提供。
 - 先 `source env.sh`（或自行复刻它的 `PYTHONPATH`/`LD_LIBRARY_PATH`）。
 
 ## 9.2 `import glade` —— 库门面
@@ -1432,9 +1621,13 @@ report = glade.verify_with_glafic(result.scene, obs, "out_dir", opt_loss=result.
 | `OptResult` | `.x`（最优向量，**搜索空间**——质量为 log₁₀）、`.loss`、`.fitted`（标签 → 物理值）、`.scene`、`.problem`、`.de`（历史）、`.mode`（`"point"`/`"extend"`）、延展源另有 `.extend_components` |
 | `build_obs(cfg) → ObsData` | 观测数据换算到引擎单位（角秒，已做翻转/平移） |
 | `make_triptych(result, obs, output_file, …)` / `make_extend_figure(result, output_file, …)` | 第 8 章的图；`make_triptych` 在像数对不上时抛异常；两者都会在输出旁写少量 `best*` glafic 辅助文件 |
-| `run_mcmc(problem, obs, loss_cfg, backend="cpu", best_x=None, mcmc_cfg=None) → MCMCResult` | `best_x=None` ⇒ 纯 MCMC（均匀初始化）；`best_x=result.x` ⇒ de+mcmc。`MCMCResult`：`.samples`、`.chain`、`.acceptance_fraction`、`.param_names`、`.summary`（p16/p50/p84（+`p50_linear`））。 |
+| `run_mcmc(problem, obs, loss_cfg, backend="cpu", best_x=None, mcmc_cfg=None, checkpoint=None) → MCMCResult` | `best_x=None` ⇒ 纯 MCMC（均匀初始化）；`best_x=result.x` ⇒ de+mcmc。`MCMCResult`：`.samples`、`.chain`、`.acceptance_fraction`、`.param_names`、`.summary`（p16/p50/p84（+`p50_linear`））。 |
 | `plot_mcmc(mres, out_dir) → {"corner": 路径, "trace": 路径}` | 写两张图（某张失败则缺对应键） |
 | `verify_with_glafic(scene, obs, out_dir, opt_loss=…) → dict` / `verify_extend(result, out_dir)` / `reference_check(scene, obs)` | §7.8；从不抛异常——检查 `["ok"]` |
+| `set_loss(cfg, loss=None, *, preset=None, target="Loss")` / `get_loss(cfg)` / `clear_loss(cfg)` | 设置 / 读取 / 清除该配置的损失函数（§7.2.1）。`loss` 可以是表达式字符串、块源码，或一个普通 `def` 函数——形参名即内置变量，带默认值的形参当常数。只有**源码**会被搬运（因此能穿过 DE 与 emcee 的进程池），lambda 与 REPL 里定义的函数会被拒绝。`target="Loss_2"` 设的是 `fine_tuning` 第 2 轮。从 Python 设的块优先于文件里的块。 |
+| `check_loss(loss, mode="point", n_img=4) → float` | 跑前自检：编译 + 在合成数据上试算一次，出错抛 `LossEvalError`（带块内行号） |
+| `loss_variables(mode="point", n_img=4)` / `loss_header(...)` / `loss_presets(cfg=None)` | 内置变量清单（含中英说明）、只读速查表文本、当前可见的预设列表 |
+| `loss_text(loss, target="Loss")` / `insert_loss(dat_text, loss, target="Loss")` | 生成 `######` 块文本 / 把它插入（或替换）一整份 `.dat` 文本并返回新文本 |
 | `engine(name)` | §9.3 |
 
 库使用者的注意点：`load_config(..., with_defaults=True)` 才会给你文档所述的
@@ -1533,6 +1726,28 @@ glafic 的优化标志变成**退化区间 `{v, v}`——必须手工拉宽**；
 `tools/verify_gpu_precision.py`（§7.8）。`tools/inverse_cal.py` 是个自成一体
 的正向计算器（编辑其 CONFIG 块使用），偶尔适合做快速的"如果这样会成什么像"
 实验。
+
+**面向现代管线的工具（V0.8）。** 以下脚本直接读 `runs/<id>/`，与具体模型无关，
+都支持 `--help`：
+
+| 脚本 | 回答什么问题 |
+|---|---|
+| `mcmc_diag.py` | 这条链是在采样，还是还在 burn-in？（窗口接受率、ESJD、系综散度与对数似然趋势——都不预设已混合） |
+| `mcmc_report.py` | 把跑完的链变成可写进报告的数字：tau/ESS、链长折合多少 tau、后验 σ 与先验宽度之比、最强的相关方向、离各边界还有几个 σ |
+| `mcmc_identifiability.py` | 沿每个主方向，后验填满了 `{lo,hi}` 先验盒的多少？（区分"数据没约束"与"混合不好"） |
+| `mcmc_wall_probe.py` | 误差棒是 χ² 定的，还是 `missing_img_penalty` 那堵墙定的？ |
+| `mcmc_maxlev_check.py` | 把后验样本放到比采样时更细的 `maxlev` 上重算——散布是不是网格造成的？ |
+| `mcmc_autocheck_audit.py` | 对没开审计跑出来的链，事后对后验样本做微像审计 |
+| `mcmc_roughness.py` | 在采样器实际要迈的步长上，似然面光滑吗？ |
+| `mcmc_gamma_probe.py`、`mcmc_move_bakeoff.py` | 从生产系综出发调 `gamma0` / 比较候选移动，按"每个独立样本几秒"计分 |
+| `mcmc_shear_probe.py`、`mcmc_shear_run.py` | 用导频链拟合 `ShearMap`，在拉直后的坐标里跑第二阶段（§7.5.5） |
+| `reseed_from_chain.py` | 把链自己找到的最优点写回作为种子并重启（默认只试跑） |
+| `make_wide_dat.py` | 把钉死的 `glade_output_*.dat` 还原成可采样的宽先验 `.dat`——从 DE 结果通向 MCMC 先验的桥 |
+| `verify_to_calcimage.py` | 把 `glafic_verify.input` 与原 `.dat` 的观测/损失/网格块合成一份可直接重跑的 calcimage `.dat` |
+| `micro_zoom.py` | 在毫角秒尺度的小窗里重解最优模型，画出局部临界线与每一个微像根 |
+| `source_plane_map.py` | 宏观钉死后问题只剩二维：直接在源面网格上算损失，不必采样 |
+| `check_center_spread.py` | 事后检查 `.dat` 盒子表达不了的"多分量共心"约束（违反时退出码 1） |
+| `ram_watchdog.sh` | 在内核 OOM killer 打挂整台 WSL2 虚拟机之前先杀掉失控的 Python（CUDA 超额分配会溢出到宿主内存） |
 
 ---
 
@@ -1743,6 +1958,12 @@ GPU 交叉验证用过的标准流程：改成 `1.0e-8`，`make python`，跑
 | 0.5.3 | `.dat` 算术 + 观测像位置表达式（`img1_x ± …`） |
 | 0.6.0 | GPU 27/27 透镜模型（`crline`、`acnfw`、`gals`）；Clave 并入为第三页签；`import glade` 库门面；WebUI 深/浅主题 + 中英切换；资源管理器复制/粘贴；Clave 像面板 |
 | 0.6.0-GREY | **双语用户手册**——本手册及其英文版加入 `manual/`，经对照代码的对抗式核查；README 末尾新增 GREY 发布图；`update_en.txt` 回填缺失的 V0.6.0 条目 |
+| 0.6.1 | 一键更新器 `update.sh`；Clave 导出合法 `.dat`；画布 pa 对齐 glafic 的北起算约定 |
+| 0.7.0 "Rave" | 微像盲区审计 `auto_check`；BIPOP-CMA-ES / jSO 优化器（`OPTIMIZER`）；`glade_output_*.dat` 自动导出；UnitSetting 单位档案；WebUI 管线面板 |
+| 0.7.1 | `fine_tuning` 分轮精调：宏观 → 子结构 → 联合抛光，top_k 条彼此不同的链 |
+| 0.7.2 | `auto_check` 三级门限（角色门限 + 双损失门限）；`mag_trend_coef` |
+| 0.7.3 | 中心像条件规则（`center_image_ignore` / `ignore_center_mag` / `ignore_global_mag`）；`auto_check = 2` 严格门限；`fine_tuning` mode 2（逐子结构单独第 2 轮）；Clave 分辨率设置（⚙） |
+| 0.8.0 "Crave" | **自定义损失函数**——`###### Loss` 块、预设注册表、设置 › 损失函数页、`glade.set_loss` 系列、`fine_tuning` 5 元组；**MCMC 断点续跑**（`mcmc_chain.h5`）、`MCMC_MOVES`、`MCMC_INIT_COV`、自动初始球、tau/ESS 诊断 |
 
 完整更新日志：`Update.txt`（中文）和 `update_en.txt`（英文；其 V0.6.0 条目为
 浓缩回填）。

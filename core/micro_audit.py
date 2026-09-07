@@ -65,6 +65,36 @@ COARSE_PIX_POI = 5.0e-4     # coarse box pix_poi (finest 0.03125 mas at maxlev 5
 FINE_SCALE_MAS = 0.2        # theta_scale below which the fine box is added
 FAKE_REL_TOL = 0.05         # |sum|mu|-|mu_single|| / max(|mu_single|,1) gate
 
+# --- in-loop audit loss gates (V0.7.2) ---------------------------------------
+# The absolute gate compares a FIXED-convention chi2 (1*chi2_pos + 1*chi2_mag,
+# no penalties, parity-insensitive) against this cap: a candidate above it is
+# not competitive, so its micro-solve is skipped and the plain loss returned.
+# Deliberately NOT a .dat key — the convention must stay comparable across
+# input files regardless of LOSS_COEF_A/B. A fake solution's unaudited chi2 is
+# low by construction (that is what makes it fake), so it always passes the
+# gate and gets audited. In-loop only: the report-layer winner audit stays
+# unconditional.
+AUDIT_GATE_CHI2 = 300.0
+_GATE_LC = LossConfig(coef_a=1.0, coef_b=1.0, penalty_pl=0.0,
+                      missing_img_penalty=0.0, abs_mag=True)
+
+
+def audit_gate_chi2(delta_mas, matched_mag, obs: ObsData, obs_idx) -> float:
+    """The fixed-convention gate chi2 for one matched candidate."""
+    idx = np.asarray(obs_idx)
+    return ml_loss(delta_mas, matched_mag, obs.magnifications[idx],
+                   obs.mag_errors[idx], obs.pos_sigma_mas[idx], _GATE_LC)
+
+
+def auto_check_mode(algorithm: dict) -> int:
+    """The ``auto_check`` key as an int mode — the ONE mapping every rail
+    uses: 0 = off, 1 = audited with the optimistic-bound gates (True and the
+    missing key both land here), 2 = audited with the strict actual-value
+    gates. The parser may deliver 2 as a float; anything else the validator
+    already rejected."""
+    v = algorithm.get("auto_check", True)
+    return 2 if v == 2 else int(bool(v))
+
 
 # --------------------------------------------------------------------------- #
 # cosmology: flat(-friendly) wCDM angular-diameter distances (pure scipy)
@@ -235,18 +265,29 @@ def scene_distances(scene: Scene, zl: Optional[float] = None) -> Distances:
 
 
 def find_compact_perturbers(scene: Scene) -> list[Perturber]:
-    """Every component whose compact scale passes the ``SCALE_CAP_MAS`` gate.
+    """Every component in a SUBSTRUCTURE role whose compact scale passes the
+    ``SCALE_CAP_MAS`` gate.
 
-    The gate replaces any category bookkeeping: a main-lens-scale component
-    (theta_E ~ hundreds of mas .. arcsec) produces image structure the normal
-    run grid already resolves, so it can never hide micro-images — while a
-    LOCKED compact sub-halo must still be checked (historical run1). This is
-    a pure function of the concrete scene, shared by both layers and by the
-    per-candidate GPU trigger."""
+    Role gate (V0.7.2): a component whose effective role is ``'lens'`` — the
+    user's ``Nl``/``Ns`` index suffix when present, else the model's schema
+    category — is never a compact perturber: main-lens components produce
+    image structure the run grid already resolves, and exploration-phase
+    candidates that sample a galaxy profile small would otherwise pay the
+    micro-solve on every image (5x per-generation cost, SIE-pm round 1).
+    Dual-use profiles (nfw, king, jaffe, tnfw, ...) default to substructure
+    in the schema, so an unmarked one still goes through the size gate and an
+    explicit ``l`` suffix exempts it; conversely ``s`` on a galaxy model
+    (a satellite modeled as sers/sie near an image) forces the gate. A LOCKED
+    compact sub-halo must still be checked (historical run1), so locking never
+    skips the gate. This is a pure function of the concrete scene, shared by
+    both layers and by the per-candidate GPU trigger."""
     out: list[Perturber] = []
     for i, comp in enumerate(scene.components):
         spec = schema.model(comp.glafic_type)
         if spec is None:
+            continue
+        role = getattr(comp, "category_override", None) or spec.category
+        if role == "lens":
             continue
         pos = _spec_positions(spec)
         if pos is None:
@@ -547,7 +588,9 @@ def micro_audit(scene: Scene, obs: ObsData,
         oi = np.asarray(obs_idx)
         base = ml_loss(delta_mas, sum_mu,
                        obs.magnifications[oi], obs.mag_errors[oi],
-                       obs.pos_sigma_mas[oi], loss_cfg)
+                       obs.pos_sigma_mas[oi], loss_cfg,
+                       pred_pos=np.asarray(model_xy, dtype=float) + co,
+                       obs=obs, obs_idx=oi, scene=scene)
         n_missing = obs.n - n
         report["physical_loss"] = float(
             base + n_missing * loss_cfg.missing_img_penalty)
@@ -578,6 +621,7 @@ def checked_point_source_loss(images, obs: ObsData, loss_cfg: LossConfig,
                               scene: Scene,
                               solver: Optional[Callable[[Scene, ZoomBox], Optional[list]]] = None,
                               cluster_fn: Optional[Callable] = None,
+                              apply_loss_gate: "bool | int" = False,
                               ) -> float:
     """``point_source_loss`` with the triggered Sigma|mu| substitution.
 
@@ -590,13 +634,35 @@ def checked_point_source_loss(images, obs: ObsData, loss_cfg: LossConfig,
     The local multi-root solve is pluggable: pass either ``solver(scene, box)``
     (zoomed glafic cycle — the CPU layer) or ``cluster_fn(scene, ix, iy, trig,
     others) -> roots | None`` (the batched-GPU layer supplies its own seeded
-    Newton solve)."""
+    Newton solve).
+
+    ``apply_loss_gate=True`` (the in-loop CPU objective) skips the micro-solve
+    when even a BEST-CASE audit could not bring the fixed-convention chi2
+    under ``AUDIT_GATE_CHI2`` (triggered images' magnification terms erased —
+    the substitution can only raise |mu|, so this is a true lower bound of the
+    audited chi2). ``apply_loss_gate=2`` (``auto_check = 2``) gates on the
+    candidate's ACTUAL fixed-convention chi2 instead — no optimistic erasure —
+    so a |mu| deficit that only the blend could erase is no longer rescued
+    in-loop (much cheaper when every image sits in a trigger zone; the final
+    winner is still audited unconditionally at the report layer). Default
+    False keeps the report layer and direct callers unconditional."""
     from .optimize.objective import INVALID_LOSS
+    from .optimize.loss import scene_lens_center
 
     if images is None:
         return INVALID_LOSS
+    # perturbers before selection: their trigger zones exempt faint roots from
+    # the ignore_global_mag cut (a single faint root there can hide a bright
+    # micro-image cluster the audit must still measure), and the candidate's
+    # actual lens position drives the central-image rule.
+    all_perturbers = find_compact_perturbers(scene)
+    protect = [(p.x, p.y, p.r_trig_mas / 1000.0) for p in all_perturbers]
+    lens_center = (scene_lens_center(scene)
+                   if loss_cfg.center_image_ignore else None)
     allow_partial = loss_cfg.missing_img_penalty > 0.0
-    sel = select_images(images, obs.n, allow_partial=allow_partial)
+    sel = select_images(images, obs.n, allow_partial=allow_partial,
+                        cfg=loss_cfg, lens_center=lens_center,
+                        protect=protect or None)
     if sel is None:
         return INVALID_LOSS
 
@@ -609,7 +675,34 @@ def checked_point_source_loss(images, obs: ObsData, loss_cfg: LossConfig,
         matched_pos, matched_mag, delta, obs_idx = assign_images(
             obs.positions, pred_pos, pred_mag, obs.center_offset)
 
-        perturbers = find_compact_perturbers(scene)
+        perturbers = all_perturbers
+        if perturbers and apply_loss_gate:
+            # the audit only ever RAISES a triggered image's |mu| (the cluster
+            # substitution is Sigma|mu| >= |mu_single|), so the audited chi2
+            # is bounded below by the gate chi2 with every triggered image's
+            # magnification term erased. Gate on that OPTIMISTIC bound: a
+            # |mu| deficit the blend could erase must never block the
+            # micro-solve — obs-boosted flux anomalies are the primary
+            # substructure use case. auto_check = 2 drops the erasure and
+            # gates on the ACTUAL chi2 (strict mode: when every image sits in
+            # a trigger zone the optimistic bound degenerates to chi2_pos and
+            # stops gating at all — king-like rc ~ tens of mas).
+            gate = audit_gate_chi2(delta, matched_mag, obs, obs_idx)
+            if apply_loss_gate != 2:
+                co_g = np.asarray(obs.center_offset, dtype=float)
+                mxy = matched_pos - co_g
+                trig_rows = [i for i in range(len(matched_mag))
+                             if triggered(perturbers, float(mxy[i, 0]),
+                                          float(mxy[i, 1])) is not None]
+                if trig_rows:
+                    ti = np.asarray(trig_rows, dtype=int)
+                    oi = np.asarray(obs_idx)
+                    om = np.asarray(obs.magnifications)[oi][ti]
+                    oe = np.asarray(obs.mag_errors)[oi][ti]
+                    gate -= float(np.sum(((np.abs(matched_mag[ti])
+                                           - np.abs(om)) / oe) ** 2))
+            if gate > AUDIT_GATE_CHI2:
+                perturbers = []
         if perturbers:
             if cluster_fn is None:
                 def cluster_fn(sc, ix, iy, trig, others):
@@ -633,6 +726,8 @@ def checked_point_source_loss(images, obs: ObsData, loss_cfg: LossConfig,
 
         base = ml_loss(delta, matched_mag,
                        obs.magnifications[obs_idx], obs.mag_errors[obs_idx],
-                       obs.pos_sigma_mas[obs_idx], loss_cfg)
+                       obs.pos_sigma_mas[obs_idx], loss_cfg,
+                       pred_pos=matched_pos, obs=obs, obs_idx=obs_idx,
+                       scene=scene)
     n_missing = obs.n - n_pred
     return float(base + n_missing * loss_cfg.missing_img_penalty)

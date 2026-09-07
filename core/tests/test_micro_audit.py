@@ -175,6 +175,386 @@ def test_perturber_gate():
     assert ma.triggered(perts, 0.1 + (pert.r_trig_mas + 0.1) / 1000.0, 0.2) is None
 
 
+def test_perturber_role_gate():
+    """V0.7.2 role gate: lens-role components are never perturbers even when
+    compact; the Nl/Ns suffix override wins in both directions."""
+    base = dict(omega=0.3, lam=0.7, weos=-1.0, hubble=0.7,
+                xmin=-0.5, ymin=-0.5, xmax=0.5, ymax=0.5,
+                pix_ext=0.01, pix_poi=0.2, maxlev=5,
+                source_z=0.409, source_x=0.0, source_y=0.0)
+    # sigma=20 SIE is far below SCALE_CAP_MAS, but its schema category is
+    # 'lens' -> exempt (exploration-phase candidates sampling a small galaxy
+    # profile no longer pay the micro-solve)
+    sie_small = SceneComponent("sie", 0.216, [20.0, 0, 0, 0.3, 45, 0.0])
+    assert ma.find_compact_perturbers(Scene(**base, components=[sie_small])) == []
+    # an explicit 's' suffix forces the size gate on a galaxy profile
+    # (a satellite modeled as sie/sers near an image)
+    sie_marked = SceneComponent("sie", 0.216, [20.0, 0, 0, 0.3, 45, 0.0],
+                                category_override="substructure")
+    perts = ma.find_compact_perturbers(Scene(**base, components=[sie_marked]))
+    assert len(perts) == 1 and perts[0].glafic_type == "sie"
+    # dual-use nfw defaults to substructure -> unmarked goes through the
+    # size gate...
+    nfw_small = SceneComponent("nfw", 0.216, [1.0e7, 0, 0, 0.3, 45, 10.0])
+    assert len(ma.find_compact_perturbers(
+        Scene(**base, components=[nfw_small]))) == 1
+    # ...and an explicit 'l' suffix (declared main lens) exempts it
+    nfw_lens = SceneComponent("nfw", 0.216, [1.0e7, 0, 0, 0.3, 45, 10.0],
+                              category_override="lens")
+    assert ma.find_compact_perturbers(Scene(**base, components=[nfw_lens])) == []
+    # a compact point mass stays gated no matter what locks it (run1 case)
+    pt = SceneComponent("point", 0.216, [1.0e6, 0.1, 0.2])
+    assert len(ma.find_compact_perturbers(Scene(**base, components=[pt]))) == 1
+
+
+# --- audit loss gates (V0.7.2) ----------------------------------------------
+
+def test_audit_gate_chi2_convention():
+    """The gate chi2 is the FIXED 1*chi2_pos + 1*chi2_mag convention:
+    parity-insensitive, no penalties, immune to user LOSS_COEF settings."""
+    obs = _obs()
+    delta = np.zeros(4)
+    mm = np.array([20.0, -15.0, 8.0, 9.0])
+    oidx = np.arange(4)
+    v = ma.audit_gate_chi2(delta, mm, obs, oidx)
+    exp = float(np.sum(((np.abs(mm) - np.abs(obs.magnifications))
+                        / obs.mag_errors) ** 2))
+    assert abs(v - exp) < 1e-12, (v, exp)
+    # positions at exactly 1 sigma add chi2_pos = n with weight 1 and no
+    # over-tolerance penalty (the gate convention has penalty_pl = 0)
+    v2 = ma.audit_gate_chi2(obs.pos_sigma_mas.copy(), mm, obs, oidx)
+    assert abs(v2 - (exp + 4.0)) < 1e-9, (v2, exp)
+
+
+def _gate_scene(ix, iy):
+    """sers main lens + compact point mass right on top of (ix, iy)."""
+    return Scene(omega=0.3, lam=0.7, weos=-1.0, hubble=0.7,
+                 xmin=-0.5, ymin=-0.5, xmax=0.5, ymax=0.5,
+                 pix_ext=0.01, pix_poi=0.2, maxlev=5,
+                 source_z=0.409, source_x=0.0, source_y=0.0,
+                 components=[
+                     SceneComponent("sers", 0.216,
+                                    [2.1e10, 0, 0, 0.3, 112, 0.39, 1.06]),
+                     SceneComponent("point", 0.216, [1.0e6, ix + 0.0005, iy]),
+                 ])
+
+
+def test_gate2_cpu_skips_micro_solve():
+    """apply_loss_gate=True: a candidate above AUDIT_GATE_CHI2 is scored
+    unaudited (the solver must never be reached); default stays unconditional."""
+    from core.optimize.objective import point_source_loss
+    obs = _obs()
+    imgs = _synthetic_images()
+    # degrade images 1+2's magnifications: chi2 ~ 324 > 300 (the gate cap)
+    bad = [(imgs[0][0], imgs[0][1], 5.0),
+           (imgs[1][0], imgs[1][1], 2.0)] + imgs[2:]
+    scene = _gate_scene(imgs[3][0], imgs[3][1])
+    a = point_source_loss(bad, obs, LossConfig())
+    b = ma.checked_point_source_loss(bad, obs, LossConfig(), scene, _no_solver,
+                                     apply_loss_gate=True)
+    assert a == b, (a, b)
+    # same scene, gate off -> the trigger still runs the solve
+
+    def solver(sc, box):
+        ix, iy = imgs[3][0], imgs[3][1]
+        return [(ix, iy, -9.0), (ix + 1e-3, iy, 16.0), (ix - 1e-3, iy, 15.0)]
+    c = ma.checked_point_source_loss(bad, obs, LossConfig(), scene, solver)
+    assert c != a
+    # a competitive candidate (chi2 ~ 56 < 300) passes the gate and audits
+    d = ma.checked_point_source_loss(imgs, obs, LossConfig(), scene, solver,
+                                     apply_loss_gate=True)
+    assert d != point_source_loss(imgs, obs, LossConfig())
+    # OPTIMISTIC bound: a |mu| DEFICIT on the triggered image itself
+    # (obs 35.6, single root 5 -> erased, remaining chi2 ~ 111 < 300) must
+    # NOT block the micro-solve — the blend could erase exactly that deficit
+    scene1 = _gate_scene(imgs[0][0], imgs[0][1])       # perturber on image 1
+
+    def solver1(sc, box):
+        ix, iy = imgs[0][0], imgs[0][1]
+        return [(ix, iy, -20.0), (ix + 1e-3, iy, -15.6)]
+    e = ma.checked_point_source_loss(bad, obs, LossConfig(), scene1, solver1,
+                                     apply_loss_gate=True)
+    assert e != point_source_loss(bad, obs, LossConfig())
+
+
+def test_batched_audit_gates():
+    """GPU in-loop gates: gate 1 (worse than previous-generation best) and
+    gate 2 (fixed chi2 cap) skip the micro-solve; a would-be record breaker
+    still reaches it. Pure-CPU exercise via a stubbed local solve."""
+    from core.optimize.batched import BatchedGPUObjective
+    from core.optimize.objective import point_source_loss
+
+    obs = _obs()
+    imgs = _synthetic_images()          # delta=0, gate chi2 ~ 56
+
+    class _StubProblem:
+        def __init__(self, scene):
+            self._scene = scene
+
+        def make_scene(self, cand):
+            return self._scene
+
+    scene = _gate_scene(imgs[3][0], imgs[3][1])
+    obj = BatchedGPUObjective(_StubProblem(scene), obs, LossConfig())
+    obj._cache = {"auto_check": True}
+    calls = []
+
+    def fake_flat(pend, pairs, arr_t, legacy_tensors):
+        calls.append(len(pairs))        # leave mmag unchanged
+
+    obj._flat_local_solve = fake_flat
+
+    arr = np.zeros((1, 1))
+    loss = np.empty(1)
+
+    # competitive candidate (prev best = inf, chi2 < 300) -> audited
+    obj._losses_for_chunk(arr, [imgs], 0, loss)
+    assert calls, "competitive candidate must reach the micro-solve"
+    assert not getattr(obj, "_audit_warned", False)
+
+    # gate 1: previous-generation best is better -> scored unaudited
+    calls.clear()
+    obj._gate_best = 10.0               # candidate loss ~ 56
+    obj._losses_for_chunk(arr, [imgs], 0, loss)
+    assert not calls
+    assert loss[0] == point_source_loss(imgs, obs, LossConfig())
+
+    # gate 2: chi2 ~ 324 > 300 -> scored unaudited even against prev best =
+    # inf (the deficits sit on images 1+2, far from the triggered image 4,
+    # so the optimistic bound gives no relief)
+    calls.clear()
+    obj._gate_best = float("inf")
+    bad = [(imgs[0][0], imgs[0][1], 5.0),
+           (imgs[1][0], imgs[1][1], 2.0)] + imgs[2:]
+    obj._losses_for_chunk(arr, [bad], 0, loss)
+    assert not calls
+    assert loss[0] == point_source_loss(bad, obs, LossConfig())
+    assert not getattr(obj, "_audit_warned", False)
+
+    # OPTIMISTIC bound: the same >300 chi2 with the img1 deficit ON the
+    # triggered image must be audited — the blend could erase it (erased,
+    # the remaining img2 term leaves ~ 111 < 300)
+    scene1 = _gate_scene(imgs[0][0], imgs[0][1])       # perturber on image 1
+    obj1 = BatchedGPUObjective(_StubProblem(scene1), obs, LossConfig())
+    obj1._cache = {"auto_check": True}
+    calls1 = []
+    obj1._flat_local_solve = (
+        lambda pend, pairs, arr_t, legacy_tensors: calls1.append(len(pairs)))
+    obj1._losses_for_chunk(arr, [bad], 0, loss)
+    assert calls1, "deficit on the triggered image must reach the micro-solve"
+    # ... and gate 1 gets the same relief: prev best beats the raw base but
+    # not the optimistic bound -> still audited (img1-only deficit: raw base
+    # ~ 213 > 10, optimistic ~ 0.5 < 10)
+    calls1.clear()
+    obj1._gate_best = 10.0
+    bad1 = [(imgs[0][0], imgs[0][1], 5.0)] + imgs[1:]
+    obj1._losses_for_chunk(arr, [bad1], 0, loss)
+    assert calls1
+    assert not getattr(obj1, "_audit_warned", False)
+
+    # the gate-1 reference only moves at generation boundaries
+    obj._note_generation(np.array([3.0]))
+    assert obj._gate_best == 3.0
+    # audit_gates=False (the MCMC wrapper) ignores both gates
+    obj2 = BatchedGPUObjective(_StubProblem(scene), obs, LossConfig(),
+                               audit_gates=False)
+    obj2._cache = {"auto_check": True}
+    calls2 = []
+    obj2._flat_local_solve = (
+        lambda pend, pairs, arr_t, legacy_tensors: calls2.append(len(pairs)))
+    obj2._gate_best = 10.0              # would gate-1-skip if gates were on
+    obj2._losses_for_chunk(arr, [imgs], 0, loss)
+    assert calls2
+
+
+def test_strict_gate_cpu_actual_chi2():
+    """auto_check=2 on the CPU path: the gate uses the ACTUAL fixed chi2 —
+    a |mu| deficit ON the triggered image no longer buys optimistic relief."""
+    import core.micro_audit as ma
+    from core.optimize.objective import point_source_loss
+
+    obs = _obs()
+    imgs = _synthetic_images()
+    # deficits on images 1+2, perturber on image 1: actual chi2 ~ 324 > 300
+    # but the optimistic bound erases the triggered img1 term (~ 111 left)
+    # -> True audits, 2 skips
+    bad = [(imgs[0][0], imgs[0][1], 5.0),
+           (imgs[1][0], imgs[1][1], 2.0)] + imgs[2:]
+    scene1 = _gate_scene(imgs[0][0], imgs[0][1])
+
+    def solver1(sc, box):
+        ix, iy = imgs[0][0], imgs[0][1]
+        return [(ix, iy, -20.0), (ix + 1e-3, iy, -15.6)]
+
+    plain = point_source_loss(bad, obs, LossConfig())
+    audited = ma.checked_point_source_loss(bad, obs, LossConfig(), scene1,
+                                           solver1, apply_loss_gate=True)
+    strict = ma.checked_point_source_loss(bad, obs, LossConfig(), scene1,
+                                          solver1, apply_loss_gate=2)
+    assert audited != plain, "optimistic mode must still audit the deficit"
+    assert strict == plain, "strict mode must skip on the actual chi2"
+
+    # a competitive candidate (chi2 ~ 56 < 300) is audited in BOTH modes
+    scene4 = _gate_scene(imgs[3][0], imgs[3][1])
+
+    def solver4(sc, box):
+        ix, iy = imgs[3][0], imgs[3][1]
+        return [(ix, iy, 9.0), (ix + 1e-3, iy, 16.0)]
+
+    good_plain = point_source_loss(imgs, obs, LossConfig())
+    for gate in (True, 2):
+        v = ma.checked_point_source_loss(imgs, obs, LossConfig(), scene4,
+                                         solver4, apply_loss_gate=gate)
+        assert v != good_plain, gate
+
+
+def test_batched_audit_gates_strict():
+    """auto_check=2 on the batched path: both gates run on the candidate's
+    ACTUAL values — plain loss must strictly beat the previous generation's
+    best AND the actual fixed chi2 must be within the cap."""
+    from core.optimize.batched import BatchedGPUObjective
+    from core.optimize.objective import point_source_loss
+
+    obs = _obs()
+    imgs = _synthetic_images()
+
+    class _StubProblem:
+        def __init__(self, scene):
+            self._scene = scene
+
+        def make_scene(self, cand):
+            return self._scene
+
+    def _strict_obj(scene, **kw):
+        obj = BatchedGPUObjective(_StubProblem(scene), obs, LossConfig(), **kw)
+        obj._cache = {"auto_check": True, "auto_check_strict": True}
+        obj._calls = []
+        obj._flat_local_solve = (
+            lambda pend, pairs, arr_t, legacy_tensors:
+            obj._calls.append(len(pairs)))
+        return obj
+
+    arr = np.zeros((1, 1))
+    loss = np.empty(1)
+    plain = point_source_loss(imgs, obs, LossConfig())
+
+    # competitive candidate (prev best = inf, chi2 ~ 56) -> audited
+    obj = _strict_obj(_gate_scene(imgs[3][0], imgs[3][1]))
+    obj._losses_for_chunk(arr, [imgs], 0, loss)
+    assert obj._calls
+
+    # strict gate 1: equal to the previous best is NOT better -> skipped
+    obj._calls.clear()
+    obj._gate_best = plain
+    obj._losses_for_chunk(arr, [imgs], 0, loss)
+    assert not obj._calls
+    assert loss[0] == plain
+    # ... strictly better -> audited again
+    obj._calls.clear()
+    obj._gate_best = plain + 1e-6
+    obj._losses_for_chunk(arr, [imgs], 0, loss)
+    assert obj._calls
+
+    # strict gate 2: deficits on images 1+2 with the perturber on image 1
+    # (actual chi2 ~ 324 > 300) are skipped — no optimistic relief in this
+    # mode (the optimistic-bound test above asserts the same candidate IS
+    # audited under auto_check=1)
+    bad = [(imgs[0][0], imgs[0][1], 5.0),
+           (imgs[1][0], imgs[1][1], 2.0)] + imgs[2:]
+    obj1 = _strict_obj(_gate_scene(imgs[0][0], imgs[0][1]))
+    obj1._losses_for_chunk(arr, [bad], 0, loss)
+    assert not obj1._calls
+    assert loss[0] == point_source_loss(bad, obs, LossConfig())
+
+    # audit_gates=False (the MCMC wrapper) ignores strict gates too
+    obj2 = _strict_obj(_gate_scene(imgs[3][0], imgs[3][1]), audit_gates=False)
+    obj2._gate_best = 10.0
+    obj2._losses_for_chunk(arr, [imgs], 0, loss)
+    assert obj2._calls
+
+
+def test_auto_check_mode_mapping():
+    """The shared auto_check -> mode mapping every rail plumbs through."""
+    import core.micro_audit as ma
+    assert ma.auto_check_mode({}) == 1                      # hidden default
+    assert ma.auto_check_mode({"auto_check": True}) == 1
+    assert ma.auto_check_mode({"auto_check": 1}) == 1
+    assert ma.auto_check_mode({"auto_check": False}) == 0
+    assert ma.auto_check_mode({"auto_check": 0}) == 0
+    assert ma.auto_check_mode({"auto_check": 2}) == 2
+    assert ma.auto_check_mode({"auto_check": 2.0}) == 2     # parser floats
+
+
+def test_auto_check2_reaches_batched_cache():
+    """auto_check = 2 in a real .dat must arrive in the REAL batched cache as
+    auto_check_strict — guards the plumbing (a reverted call site would
+    otherwise degrade to optimistic mode with the suite green). Skips loudly
+    when torch/CUDA is unavailable."""
+    from core.format import lint_text
+    from core.optimize.loss import LossConfig as _LC
+    from core.optimize.problem import OptProblem
+    from core.optimize.scene import build_obs
+
+    cfg, issues = lint_text(_VALIDATE_BASE + "auto_check = 2\n",
+                            backend="cpu", with_defaults=True)
+    assert not any(i.is_error for i in issues), [str(i) for i in issues]
+    prob = OptProblem(cfg)
+    obs = build_obs(cfg)
+    try:
+        from core.optimize.batched import BatchedGPUObjective, can_batch_gpu
+        ok, reason = can_batch_gpu(cfg)
+        assert ok, reason
+        obj = BatchedGPUObjective(prob, obs, _LC.from_cfg(cfg))
+        obj._build_cache()
+    except AssertionError:
+        raise
+    except Exception as exc:  # noqa: BLE001 — no torch/CUDA on this machine
+        print(f"  [skip] batched cache plumbing (torch/CUDA unavailable: "
+              f"{exc})")
+        return
+    assert obj._cache["auto_check_strict"] is True
+    assert obj._cache["auto_check"] is True
+
+
+_VALIDATE_BASE = """
+omega = 0.3
+lambda_cosmo = 0.7
+weos = -1.0
+hubble = 0.7
+xmin, ymin = -0.5, -0.5
+xmax, ymax = 0.5, 0.5
+pix_ext = 0.01
+pix_poi = 0.2
+maxlev = 5
+source_z = 0.409
+lens_z = 0.216
+source_x = {-0.1, 0.1}
+source_y = 0.024
+obs_positions_mas_list = [[-266.0, 0.4], [118.8, -221.9], [238.3, 227.3], [-126.2, 319.7]]
+obs_magnifications_list = [-35.6, 15.7, -7.5, 9.1]
+obs_mag_errors_list = [2.1, 1.3, 1.0, 1.1]
+obs_pos_sigma_mas_list = [0.41, 0.86, 2.23, 3.11]
+center_offset_x = 0.0
+center_offset_y = 0.0
+obs_x_flip = False
+'sie1': (1, 'sie', lens_z, {150, 250}, 0.0, 0.0)
+"""
+
+
+def test_auto_check_validation():
+    """auto_check accepts True/False/0/1/2; everything else is an ERROR."""
+    from core.format import lint_text
+
+    for ok in ("True", "False", "0", "1", "2"):
+        cfg, issues = lint_text(_VALIDATE_BASE + f"auto_check = {ok}\n",
+                                backend="cpu", with_defaults=True)
+        assert not any(i.is_error for i in issues), (ok, [str(i) for i in issues])
+    for nok in ("3", "'always'", "-1", "{0, 2}"):
+        cfg, issues = lint_text(_VALIDATE_BASE + f"auto_check = {nok}\n",
+                                backend="cpu", with_defaults=True)
+        assert any(i.is_error and i.code == "bad_auto_check" for i in issues), nok
+
+
 # --- T1: nfw+pm conviction --------------------------------------------------
 
 def test_t1_nfw_pm_fake_solution():
@@ -360,6 +740,79 @@ def test_t6_triggered_substitutes_sum_mu():
     expect = float(ml_loss(delta, mm2, obs.magnifications[oi],
                            obs.mag_errors[oi], obs.pos_sigma_mas[oi],
                            LossConfig()))
+    assert abs(b - expect) < 1e-12, (b, expect)
+
+
+def test_t6_global_mag_cut_never_filters_cluster_roots():
+    """ignore_global_mag drops faint MAIN-finder images, but the audit's
+    Sigma|mu| must keep summing arbitrarily faint micro-roots (V0.7.3)."""
+    obs = _obs()
+    imgs = _synthetic_images()
+    ix, iy = imgs[3][0], imgs[3][1]
+    scene = Scene(omega=0.3, lam=0.7, weos=-1.0, hubble=0.7,
+                  xmin=-0.5, ymin=-0.5, xmax=0.5, ymax=0.5,
+                  pix_ext=0.01, pix_poi=0.2, maxlev=5,
+                  source_z=0.409, source_x=0.0, source_y=0.0,
+                  components=[
+                      SceneComponent("sers", 0.216, [2.1e10, 0, 0, 0.3, 112, 0.39, 1.06]),
+                      SceneComponent("point", 0.216, [1.0e6, ix + 0.0005, iy]),
+                  ])
+
+    def solver(sc, box):
+        # two of the three roots sit BELOW the global cut; all must be summed
+        return [(ix, iy, -9.0), (ix + 1e-3, iy, 0.2), (ix - 1e-3, iy, 0.3)]
+
+    lc = LossConfig(ignore_global_mag=0.5)
+    b = ma.checked_point_source_loss(imgs, obs, lc, scene, solver)
+    from core.optimize.loss import ml_loss
+    from core.optimize.matching import assign_images
+    pred_pos = np.array([[im[0], im[1]] for im in imgs])
+    pred_mag = np.array([im[2] for im in imgs], dtype=float)
+    _, mm, delta, oi = assign_images(obs.positions, pred_pos, pred_mag,
+                                     obs.center_offset)
+    mm2 = mm.copy()
+    mm2[3] = 9.5                       # |−9.0| + |0.2| + |0.3|
+    expect = float(ml_loss(delta, mm2, obs.magnifications[oi],
+                           obs.mag_errors[oi], obs.pos_sigma_mas[oi], lc))
+    assert abs(b - expect) < 1e-12, (b, expect)
+
+
+def test_t6_global_mag_cut_spares_protected_seed_root():
+    """A single FAINT root inside a perturber's trigger zone must survive the
+    ignore_global_mag cut so the audit can measure its cluster Sigma|mu| —
+    otherwise the true solution is rejected while bright-rooted fakes pass
+    (the blind spot the guard exists to close)."""
+    obs = _obs()
+    imgs = _synthetic_images()
+    ix, iy = imgs[3][0], imgs[3][1]
+    # image 4's single root is BELOW the cut; its cluster is bright
+    imgs = imgs[:3] + [(ix, iy, 0.3)]
+    scene = Scene(omega=0.3, lam=0.7, weos=-1.0, hubble=0.7,
+                  xmin=-0.5, ymin=-0.5, xmax=0.5, ymax=0.5,
+                  pix_ext=0.01, pix_poi=0.2, maxlev=5,
+                  source_z=0.409, source_x=0.0, source_y=0.0,
+                  components=[
+                      SceneComponent("sers", 0.216, [2.1e10, 0, 0, 0.3, 112, 0.39, 1.06]),
+                      SceneComponent("point", 0.216, [1.0e6, ix + 0.0005, iy]),
+                  ])
+
+    def solver(sc, box):
+        return [(ix, iy, -3.0), (ix + 1e-3, iy, 3.5), (ix - 1e-3, iy, 3.0)]
+
+    lc = LossConfig(ignore_global_mag=0.5)
+    b = ma.checked_point_source_loss(imgs, obs, lc, scene, solver)
+    from core.optimize.objective import INVALID_LOSS
+    assert b < INVALID_LOSS            # NOT rejected: the seed was protected
+    from core.optimize.loss import ml_loss
+    from core.optimize.matching import assign_images
+    pred_pos = np.array([[im[0], im[1]] for im in imgs])
+    pred_mag = np.array([im[2] for im in imgs], dtype=float)
+    _, mm, delta, oi = assign_images(obs.positions, pred_pos, pred_mag,
+                                     obs.center_offset)
+    mm2 = mm.copy()
+    mm2[3] = 9.5                       # |−3.0| + |3.5| + |3.0|
+    expect = float(ml_loss(delta, mm2, obs.magnifications[oi],
+                           obs.mag_errors[oi], obs.pos_sigma_mas[oi], lc))
     assert abs(b - expect) < 1e-12, (b, expect)
 
 

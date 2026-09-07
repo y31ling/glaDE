@@ -157,13 +157,28 @@ class BatchedGPUObjective:
     refine and the magnifications keep fp64.
     """
 
-    def __init__(self, problem: OptProblem, obs: ObsData, loss_cfg: LossConfig):
+    def __init__(self, problem: OptProblem, obs: ObsData, loss_cfg: LossConfig,
+                 audit_gates: bool = True):
         self.problem = problem
         self.obs = obs
         self.loss_cfg = loss_cfg
         self._cache = None
         self._torch = None
         self._K = None
+        # in-loop audit loss gates (V0.7.2): a candidate is scored unaudited
+        # when even a BEST-CASE audit (triggered images' magnification terms
+        # erased — the Sigma|mu| substitution can only raise |mu|) could not
+        # beat the best loss of any COMPLETED generation, or stay under the
+        # fixed AUDIT_GATE_CHI2. Any would-be record breaker still passes
+        # both, in BOTH directions (fakes AND obs-boosted deficits), so a
+        # fake can never be crowned unaudited and a blend-corrected true
+        # solution is never hidden. The reference is frozen per _evaluate
+        # call, keeping chunk order irrelevant and same-seed runs
+        # reproducible. MCMC wraps this objective with audit_gates=False:
+        # walker likelihoods away from the optimum shape the posterior, so
+        # they must stay audited.
+        self._audit_gates = bool(audit_gates)
+        self._gate_best = float("inf")
 
     # -- lazy engine import --------------------------------------------------
     def _ensure_engine(self):
@@ -303,7 +318,14 @@ class BatchedGPUObjective:
         # auto_check (hidden .dat key, default True): in-loop micro-image
         # protection (plan §5a). False leaves every original tensor op — and
         # therefore the same-seed bit-identity guarantees — untouched.
-        auto_check = bool(cfg.algorithm.get("auto_check", True))
+        # 2 = strict audit gates (V0.7.3): micro-solve only a candidate whose
+        # PLAIN loss beats the previous generation's best AND whose actual
+        # fixed-convention chi2 is within AUDIT_GATE_CHI2 (no optimistic
+        # erasure — see _losses_checked).
+        from ..micro_audit import auto_check_mode
+        _ac_mode = auto_check_mode(cfg.algorithm)
+        auto_check = bool(_ac_mode)
+        auto_check_strict = (_ac_mode == 2)
 
         self._cache = dict(
             ctx=ctx, gx=gx, gy=gy, dp=dp, nx=nx, ny=ny,
@@ -312,7 +334,8 @@ class BatchedGPUObjective:
             points=points, source_x=source_x, source_y=source_y,
             legacy=legacy, opt_lenses=opt_lenses, src_slots=src_slots,
             chunk=chunk, precision=prec, dt_grid=dt_grid, dt_newton=dt_newton,
-            auto_check=auto_check, lens_z=lens_z)
+            auto_check=auto_check, auto_check_strict=auto_check_strict,
+            lens_z=lens_z)
 
     @staticmethod
     def _legacy_eligible(cfg: GladeConfig) -> bool:
@@ -626,9 +649,25 @@ class BatchedGPUObjective:
         ``ml_loss``. Untriggered candidates produce bit-identical losses.
         """
         obs, lc = self.obs, self.loss_cfg
+
+        def _cand_scene(c, ims):
+            # only the central-image rule needs the candidate's concrete lens
+            # position; skip the decode otherwise (hot loop). None on ANY
+            # failure: this also runs inside the per-candidate exception
+            # fallback, where re-raising would invalidate the whole chunk —
+            # a config-midpoint centre beats losing the generation.
+            if not lc.center_image_ignore or not ims:
+                return None
+            try:
+                return self.problem.make_scene(
+                    np.asarray(arr[:, c], dtype=float))
+            except Exception:  # noqa: BLE001
+                return None
+
         if not self._cache["auto_check"]:
             for c, ims in enumerate(images_list):
-                loss_out[offset + c] = point_source_loss(ims, obs, lc)
+                loss_out[offset + c] = point_source_loss(
+                    ims, obs, lc, scene=_cand_scene(c, ims))
             return
         try:
             self._losses_checked(arr, images_list, offset, loss_out,
@@ -640,25 +679,43 @@ class BatchedGPUObjective:
                       f"({type(exc).__name__}: {exc}); falling back to the "
                       f"unaudited loss for this chunk.", flush=True)
             for c, ims in enumerate(images_list):
-                loss_out[offset + c] = point_source_loss(ims, obs, lc)
+                loss_out[offset + c] = point_source_loss(
+                    ims, obs, lc, scene=_cand_scene(c, ims))
 
     def _losses_checked(self, arr, images_list, offset, loss_out,
                         arr_t, legacy_tensors):
-        from ..micro_audit import find_compact_perturbers, triggered
+        from ..micro_audit import (AUDIT_GATE_CHI2, audit_gate_chi2,
+                                   find_compact_perturbers, triggered)
         from .loss import ml_loss
         from .matching import assign_images, select_images
 
         obs, lc = self.obs, self.loss_cfg
         allow_partial = lc.missing_img_penalty > 0.0
         co = np.asarray(obs.center_offset, dtype=float)
+        # frozen at the end of the previous _evaluate call: every chunk of the
+        # current generation compares against the same value
+        best_prev = self._gate_best if self._audit_gates else float("inf")
         pend: list[dict] = []
         pairs: list[tuple] = []      # (pend_idx, matched_row, Perturber, d_mas)
+
+        from .loss import scene_lens_center
 
         for c, ims in enumerate(images_list):
             if ims is None:
                 loss_out[offset + c] = INVALID_LOSS
                 continue
-            sel = select_images(ims, obs.n, allow_partial=allow_partial)
+            # scene/perturbers BEFORE selection: trigger zones exempt faint
+            # roots from the ignore_global_mag cut, and the candidate's actual
+            # lens position drives the central-image rule (same as the CPU
+            # checked path — identical floats).
+            scene = self.problem.make_scene(np.asarray(arr[:, c], dtype=float))
+            perts = find_compact_perturbers(scene)
+            protect = [(p.x, p.y, p.r_trig_mas / 1000.0) for p in perts]
+            lens_center = (scene_lens_center(scene)
+                           if lc.center_image_ignore else None)
+            sel = select_images(ims, obs.n, allow_partial=allow_partial,
+                                cfg=lc, lens_center=lens_center,
+                                protect=protect or None)
             if sel is None:
                 loss_out[offset + c] = INVALID_LOSS
                 continue
@@ -670,8 +727,11 @@ class BatchedGPUObjective:
             pred_mag = np.array([im[2] for im in sel], dtype=float)
             mpos, mmag, delta, oidx = assign_images(
                 obs.positions, pred_pos, pred_mag, obs.center_offset)
-            scene = self.problem.make_scene(np.asarray(arr[:, c], dtype=float))
-            perts = find_compact_perturbers(scene)
+            base = float(ml_loss(delta, mmag, obs.magnifications[oidx],
+                                 obs.mag_errors[oidx], obs.pos_sigma_mas[oidx],
+                                 lc, pred_pos=mpos, obs=obs, obs_idx=oidx,
+                                 scene=scene)
+                         + (obs.n - n_pred) * lc.missing_img_penalty)
             model_xy = mpos - co
             trigs = []
             if perts:
@@ -681,14 +741,63 @@ class BatchedGPUObjective:
                     if t is not None:
                         trigs.append((i, t))
             if not trigs:
-                base = ml_loss(delta, mmag, obs.magnifications[oidx],
-                               obs.mag_errors[oidx], obs.pos_sigma_mas[oidx],
-                               lc)
-                loss_out[offset + c] = float(
-                    base + (obs.n - n_pred) * lc.missing_img_penalty)
+                loss_out[offset + c] = base
                 continue
+            # audit loss gates (V0.7.2): the substitution can only RAISE a
+            # triggered image's |mu| (Sigma|mu| >= |mu_single|), so the
+            # audited loss is bounded below by `base` with every triggered
+            # image's magnification term erased. Gating on that OPTIMISTIC
+            # bound keeps the invariant "a would-be record breaker is always
+            # audited" in BOTH directions — including candidates whose |mu|
+            # deficit only the blend can erase (obs-boosted flux anomalies,
+            # the primary substructure use case).
+            if self._audit_gates:
+                if self._cache.get("auto_check_strict", False):
+                    # auto_check = 2 (V0.7.3): strict gates on the ACTUAL
+                    # values — audit only a would-be record breaker whose
+                    # fixed-convention chi2 is already acceptable. When every
+                    # image sits in a trigger zone (king-like rc of tens of
+                    # mas) the optimistic bound below erases the whole mag
+                    # chi2 and stops gating; this mode keeps the audit rare
+                    # at the cost of not rescuing obs-boosted blends in-loop
+                    # (the report layer still audits the winner).
+                    if (base >= best_prev
+                            or audit_gate_chi2(delta, mmag, obs, oidx)
+                            > AUDIT_GATE_CHI2):
+                        loss_out[offset + c] = base
+                        continue
+                else:
+                    ti = np.asarray([i for i, _t in trigs], dtype=int)
+                    om, oe = (obs.magnifications[oidx][ti],
+                              obs.mag_errors[oidx][ti])
+                    terms = ((np.abs(mmag[ti]) - np.abs(om)) / oe) ** 2
+                    relief_gate = float(np.sum(terms))
+                    relief_user = relief_gate if lc.abs_mag else float(
+                        np.sum(((mmag[ti] - om) / oe) ** 2))
+                    gate_opt = (audit_gate_chi2(delta, mmag, obs, oidx)
+                                - relief_gate)
+                    if lc.loss_block is None:
+                        opt_bound = base - lc.coef_b * relief_user
+                    else:
+                        # user Loss (V0.8): no closed-form relief — evaluate
+                        # the block with the triggered images' magnification
+                        # residuals erased (pred := obs), the best the
+                        # Sigma|mu| substitution could do
+                        mm_opt = mmag.copy()
+                        mm_opt[ti] = om
+                        opt_bound = float(
+                            ml_loss(delta, mm_opt, obs.magnifications[oidx],
+                                    obs.mag_errors[oidx],
+                                    obs.pos_sigma_mas[oidx], lc,
+                                    pred_pos=mpos, obs=obs, obs_idx=oidx,
+                                    scene=scene)
+                            + (obs.n - n_pred) * lc.missing_img_penalty)
+                    if opt_bound > best_prev or gate_opt > AUDIT_GATE_CHI2:
+                        loss_out[offset + c] = base
+                        continue
             st = {"c": c, "delta": delta, "mmag": mmag.copy(), "oidx": oidx,
-                  "n_pred": n_pred, "model_xy": model_xy}
+                  "n_pred": n_pred, "model_xy": model_xy, "mpos": mpos,
+                  "scene": scene}
             pi = len(pend)
             pend.append(st)
             for (i, t) in trigs:
@@ -701,7 +810,9 @@ class BatchedGPUObjective:
                 base = ml_loss(st["delta"], st["mmag"],
                                obs.magnifications[oidx],
                                obs.mag_errors[oidx],
-                               obs.pos_sigma_mas[oidx], lc)
+                               obs.pos_sigma_mas[oidx], lc,
+                               pred_pos=st["mpos"], obs=obs, obs_idx=oidx,
+                               scene=st["scene"])
                 loss_out[offset + st["c"]] = float(
                     base + (obs.n - st["n_pred"]) * lc.missing_img_penalty)
 
@@ -1008,6 +1119,7 @@ class BatchedGPUObjective:
                 arr_t = torch.tensor(sub, dtype=self.dtype, device=self.device)
                 images = self._solve_general(arr_t)
                 self._losses_for_chunk(sub, images, s, loss, arr_t=arr_t)
+            self._note_generation(loss)
             return loss
 
         sx_t, sy_t, lm_t = self._batch_tensors(arr)
@@ -1016,7 +1128,17 @@ class BatchedGPUObjective:
                                  float(self._cache["source_y"]))
         self._losses_for_chunk(arr, all_images, 0, loss,
                                legacy_tensors=(sx_t, sy_t, lm_t))
+        self._note_generation(loss)
         return loss
+
+    def _note_generation(self, loss) -> None:
+        """Fold a completed generation's losses into the gate-1 reference.
+        Called once per _evaluate — AFTER all chunks — so the reference stays
+        frozen within a generation (chunk order cannot matter)."""
+        if self._audit_gates and loss.size:
+            m = float(np.min(loss))
+            if m < self._gate_best:
+                self._gate_best = m
 
 
 def _as_log10(mass_slot, values):

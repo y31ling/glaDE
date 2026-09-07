@@ -6,7 +6,7 @@ from typing import Any, Optional
 
 from . import schema
 from .defaults import DEFAULTS
-from .diagnostics import ERROR, Issue
+from .diagnostics import ERROR, WARNING, Issue
 from .expr import ExprError, build_env, evaluate
 from .values import Bounds, Component, Expr, Fixed, ParsedFile, Ref, SharedBounds
 
@@ -28,6 +28,11 @@ class GladeConfig:
     # user-defined {lo, hi} variables actually referenced from component
     # tuples (name -> Bounds); every reference shares ONE search dimension.
     user_vars: dict[str, Any] = field(default_factory=dict)
+    # V0.8: where the run's cost function comes from ('legacy' = the native
+    # formula; 'legacy-keys' = explicit LOSS_COEF_* / W_* keys; 'file' = a
+    # ###### Loss block in the .dat; 'preset:<name>' = the registry's active
+    # preset injected by load_config). Set by core.format.api; log-only.
+    loss_origin: str = "legacy"
 
     _SECTIONS = ("cosmology", "grid", "redshifts", "source", "obs", "algorithm", "other")
 
@@ -198,6 +203,24 @@ def merge(parsed_files: list[ParsedFile],
 
     symbols = _symbol_table(merged)
 
+    # a scalar that was READ by a component tuple or expression AND doubles as
+    # a reserved algorithm key: the reference resolved fine at parse time, but
+    # the same assignment also CONFIGURES that key — e.g. a pre-V0.7.2 .dat
+    # using 'mag_trend_coef' as its own constant would otherwise silently
+    # activate the |mu| trend prior.
+    for pf in parsed_files:
+        for name in sorted(getattr(pf, "used_symbols", ()) or ()):
+            canon = schema.SCALAR_ALIASES.get(name, name)
+            if canon in schema.ALGORITHM_KEYS:
+                issues.append(Issue(
+                    WARNING, "reserved_key_ref",
+                    f"'{pf.path or '<file>'}' references scalar '{name}', "
+                    f"which is also the reserved algorithm key '{canon}' — "
+                    f"the same assignment CONFIGURES that key (e.g. "
+                    f"mag_trend_coef activates the |mu| trend prior). If "
+                    f"this was your own variable from an older .dat, "
+                    f"rename it"))
+
     # user-defined {lo, hi} variables: any non-schema scalar holding Bounds is
     # referencable from component tuples; every reference shares ONE search
     # dimension. Schema scalars (source_x, ...) stay un-referencable when
@@ -258,13 +281,33 @@ def merge(parsed_files: list[ParsedFile],
                 cfg.user_vars[canon] = b
                 return SharedBounds(b.lo, b.hi, name=canon)
             if pv.name in symbols:
+                if canon in schema.ALGORITHM_KEYS:
+                    # e.g. a pre-V0.7.2 .dat used 'mag_trend_coef' as its own
+                    # constant: the reference still resolves, but the SAME
+                    # assignment now also configures that algorithm key —
+                    # without this warning the behaviour change is silent.
+                    issues.append(Issue(
+                        WARNING, "reserved_key_ref",
+                        f"component '{comp.name}' {what} references scalar "
+                        f"'{pv.name}', which is also the reserved algorithm "
+                        f"key '{canon}' — the same assignment CONFIGURES that "
+                        f"key (e.g. mag_trend_coef activates the |mu| trend "
+                        f"prior). If this was your own variable from an older "
+                        f".dat, rename it",
+                        source_file=comp.source_file, lineno=comp.lineno,
+                    ))
                 return Fixed(symbols[pv.name])
             if canon in merged and isinstance(merged[canon][0], Bounds):
+                hint = ""
+                if canon in schema.ALGORITHM_KEYS:
+                    hint = (f" — note '{canon}' is a reserved algorithm key; "
+                            f"if this was one of your own {{lo, hi}} "
+                            f"variables in an older .dat, rename it")
                 issues.append(Issue(
                     ERROR, "unresolved_ref",
                     f"component '{comp.name}' {what} references the optimizable "
                     f"scalar '{pv.name}'; only fixed scalars or custom {{lo, hi}} "
-                    f"variables can be referenced",
+                    f"variables can be referenced" + hint,
                     source_file=comp.source_file, lineno=comp.lineno,
                 ))
                 return pv

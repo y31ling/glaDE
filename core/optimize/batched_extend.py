@@ -838,25 +838,33 @@ class BatchedExtendGPUObjective:
         missing[bad_np] = 0
         return comp, missing
 
-    def _combine(self, comp: np.ndarray, missing: np.ndarray) -> np.ndarray:
-        """Vectorised ExtendObjective.evaluate_one combination logic."""
+    def _combine(self, comp: np.ndarray, missing: np.ndarray,
+                 sub: "np.ndarray | None" = None) -> np.ndarray:
+        """Vectorised ExtendObjective.evaluate_one combination logic. *sub*
+        is the chunk's ``(ndim, C)`` parameter block; a candidate's Scene is
+        rebuilt from it only when the user Loss block reads a model-parameter
+        variable (the block sees the same names on every rail)."""
         lc = self.loss_cfg
         C = comp.shape[0]
         loss = np.empty(C)
+        need_scene = (sub is not None and lc.loss_block is not None
+                      and lc.wants_model())
         for c in range(C):
             row = comp[c]
             mp = lc.missing_img_penalty
+            scene = (self.problem.make_scene(np.asarray(sub[:, c], dtype=float))
+                     if need_scene else None)
             if mp > 0.0 and missing[c] > 0:
                 if any(row[i] >= PENALTY_FLOOR for i in (4, 5, 6, 7)):
                     loss[c] = INVALID_LOSS
                     continue
-                base = lc.w_ext * row[4] + lc.w_prior * (row[5] + row[6])
+                base = lc.combine_missing(tuple(row), int(missing[c]), scene=scene)
                 loss[c] = base + missing[c] * mp
                 continue
             if any(v >= PENALTY_FLOOR for v in row):
                 loss[c] = INVALID_LOSS
                 continue
-            loss[c] = lc.combine(tuple(row))
+            loss[c] = lc.combine(tuple(row), scene=scene)
         return loss
 
     def __call__(self, params_arr) -> np.ndarray:
@@ -871,7 +879,7 @@ class BatchedExtendGPUObjective:
             for s in range(0, popsize, chunk):
                 sub = arr[:, s:s + chunk]
                 comp, missing = self._evaluate_components(sub)
-                loss[s:s + sub.shape[1]] = self._combine(comp, missing)
+                loss[s:s + sub.shape[1]] = self._combine(comp, missing, sub)
             return loss
         except Exception as exc:  # noqa: BLE001 - never let DE die on a GPU hiccup
             # ...but say WHY once. A config/memory problem (CUDA OOM on a large

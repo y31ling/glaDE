@@ -462,13 +462,11 @@ class ExtendObjective:
             # excluded by design.
             if any(comp[i] >= PENALTY_FLOOR for i in (4, 5, 6, 7)):
                 return INVALID_LOSS
-            _pos, _flux, _td, _pp, pixel, prior_ext, prior_lens, _pen = comp
-            base = (self.loss_cfg.w_ext * pixel
-                    + self.loss_cfg.w_prior * (prior_ext + prior_lens))
+            base = self.loss_cfg.combine_missing(comp, n_missing, scene=scene)
             return float(base + n_missing * mp)
         if any(c >= PENALTY_FLOOR for c in comp):
             return INVALID_LOSS
-        return float(self.loss_cfg.combine(comp))
+        return float(self.loss_cfg.combine(comp, scene=scene))
 
     def __call__(self, candidate) -> float:
         return self.evaluate_one(candidate)

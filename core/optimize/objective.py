@@ -21,11 +21,16 @@ from .scene import ObsData
 INVALID_LOSS = 1e15
 
 
-def point_source_loss(images, obs: ObsData, loss_cfg: LossConfig) -> float:
+def point_source_loss(images, obs: ObsData, loss_cfg: LossConfig,
+                      scene=None) -> float:
     """Scalar point-source loss for one candidate's predicted images.
 
     Shared by the CPU :class:`Objective`, the batched GPU objective and the MCMC
     log-prob so they score a candidate identically.
+
+    ``scene`` (when the caller holds the candidate's concrete scene) lets the
+    central-image rule use the candidate's actual macro-lens position instead
+    of the config-level midpoint in ``loss_cfg.lens_center_xy``.
 
     Returns :data:`INVALID_LOSS` for an unusable candidate (engine error, or --
     when ``missing_img_penalty`` is disabled -- an image count that does not match
@@ -38,8 +43,13 @@ def point_source_loss(images, obs: ObsData, loss_cfg: LossConfig) -> float:
     """
     if images is None:
         return INVALID_LOSS
+    lens_center = None
+    if scene is not None and loss_cfg.center_image_ignore:
+        from .loss import scene_lens_center
+        lens_center = scene_lens_center(scene)
     allow_partial = loss_cfg.missing_img_penalty > 0.0
-    sel = select_images(images, obs.n, allow_partial=allow_partial)
+    sel = select_images(images, obs.n, allow_partial=allow_partial,
+                        cfg=loss_cfg, lens_center=lens_center)
     if sel is None:
         return INVALID_LOSS
 
@@ -49,18 +59,21 @@ def point_source_loss(images, obs: ObsData, loss_cfg: LossConfig) -> float:
     else:
         pred_pos = np.array([[im[0], im[1]] for im in sel], dtype=float)
         pred_mag = np.array([im[2] for im in sel], dtype=float)
-        _, matched_mag, delta, obs_idx = assign_images(
+        matched_pos, matched_mag, delta, obs_idx = assign_images(
             obs.positions, pred_pos, pred_mag, obs.center_offset)
         base = ml_loss(delta, matched_mag,
                        obs.magnifications[obs_idx], obs.mag_errors[obs_idx],
-                       obs.pos_sigma_mas[obs_idx], loss_cfg)
+                       obs.pos_sigma_mas[obs_idx], loss_cfg,
+                       pred_pos=matched_pos, obs=obs, obs_idx=obs_idx,
+                       scene=scene)
     n_missing = obs.n - n_pred
     return float(base + n_missing * loss_cfg.missing_img_penalty)
 
 
 class Objective:
     def __init__(self, problem: OptProblem, obs: ObsData, loss_cfg: LossConfig,
-                 backend: Union[str, Backend], auto_check: bool = False):
+                 backend: Union[str, Backend],
+                 auto_check: "bool | int" = False):
         self.problem = problem
         self.obs = obs
         self.loss_cfg = loss_cfg
@@ -69,7 +82,9 @@ class Objective:
         # image, that image's magnification is replaced by the local cluster
         # Sigma|mu| via a second zoomed engine cycle. False (or no trigger)
         # keeps the historical code path bit-identical.
-        self.auto_check = bool(auto_check)
+        # int-valued: 0/False off, 1/True audited with the optimistic-bound
+        # gate, 2 audited with the strict actual-chi2 gate (V0.7.3)
+        self.auto_check = int(auto_check)
         if isinstance(backend, str):
             self.backend_name: str | None = backend
             self._backend: Backend | None = None
@@ -98,10 +113,18 @@ class Objective:
                                    find_compact_perturbers,
                                    make_binding_solver)
         if not find_compact_perturbers(scene):
-            return point_source_loss(images, self.obs, self.loss_cfg)
+            return point_source_loss(images, self.obs, self.loss_cfg,
+                                     scene=scene)
         solver = make_binding_solver(self.backend()._m)
-        return checked_point_source_loss(images, self.obs, self.loss_cfg,
-                                         scene, solver)
+        # apply_loss_gate: in-loop absolute chi2 gate (V0.7.2); auto_check=2
+        # gates on the ACTUAL chi2 instead of the optimistic bound (V0.7.3).
+        # Gate 1 (the previous-generation-best gate of the batched GPU path)
+        # is NOT applied here in either mode: scipy DE evaluates through
+        # parallel worker processes, where a shared running best would make
+        # losses depend on worker scheduling order.
+        return checked_point_source_loss(
+            images, self.obs, self.loss_cfg, scene, solver,
+            apply_loss_gate=(2 if self.auto_check == 2 else True))
 
     def evaluate_one(self, candidate) -> float:
         scene = self.problem.make_scene(np.asarray(candidate, dtype=float))
@@ -114,7 +137,7 @@ class Objective:
                 return self._checked_loss(images, scene)
             except Exception:  # noqa: BLE001 — fail safe to the plain loss
                 pass
-        return point_source_loss(images, self.obs, self.loss_cfg)
+        return point_source_loss(images, self.obs, self.loss_cfg, scene=scene)
 
     def __call__(self, candidate) -> float:
         return self.evaluate_one(candidate)

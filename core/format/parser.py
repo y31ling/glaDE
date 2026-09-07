@@ -27,6 +27,7 @@ from .diagnostics import GladeSyntaxError
 from .values import (
     Assignment,
     Bounds,
+    CodeBlock,
     Component,
     Expr,
     Fixed,
@@ -69,6 +70,121 @@ def _rewrite_placeholders(text: str) -> str:
         return _placeholder_sentinel(kind, optimizable)
 
     return _PLACEHOLDER_RE.sub(repl, text)
+
+
+# ---------------------------------------------------------------------------
+# ``######`` fenced Loss blocks (V0.8)
+# ---------------------------------------------------------------------------
+
+# a fence = a physical line holding nothing but six or more '#'
+_FENCE_RE = re.compile(r"^\s*#{6,}\s*$")
+# the result variable a block may assign: the run loss or a fine_tuning round
+_BLOCK_TARGET_RE = re.compile(r"^Loss(_[123])?$")
+_BLOCK_TARGET_LOOSE_RE = re.compile(r"^loss(_\d+)?$", re.IGNORECASE)
+FENCE = "######"
+
+
+def extract_fenced_blocks(text: str, path: str | None = None
+                          ) -> tuple[list[str], list[tuple[str, int, int]]]:
+    """Cut every ``######``-fenced block out of *text*.
+
+    The first fence line opens a block, the next one closes it; the lines
+    strictly between are the body and are kept VERBATIM (no comment
+    stripping — a ``#`` inside the Python is Python's own comment). Returns
+    ``(lines, blocks)``: *lines* is ``text.splitlines()`` with every consumed
+    line (fences and body) replaced by ``""`` so the physical line numbers of
+    everything else are unchanged; *blocks* lists ``(body, open_lineno,
+    close_lineno)`` (1-based, body newline-terminated, ``""`` when empty).
+    Raises :class:`GladeSyntaxError` on an unterminated fence.
+    """
+    lines = text.splitlines()
+    blocks: list[tuple[str, int, int]] = []
+    i = 0
+    n = len(lines)
+    while i < n:
+        if not _FENCE_RE.match(lines[i]):
+            i += 1
+            continue
+        start = i
+        j = i + 1
+        while j < n and not _FENCE_RE.match(lines[j]):
+            j += 1
+        if j >= n:
+            raise GladeSyntaxError(
+                "unterminated ###### block: a closing line of six or more "
+                "'#' is required", start + 1, path)
+        body = "\n".join(lines[start + 1:j])
+        blocks.append((body + "\n" if body else "", start + 1, j + 1))
+        for k in range(start, j + 1):
+            lines[k] = ""
+        i = j + 1
+    return lines, blocks
+
+
+def block_target(body: str, first_lineno: int = 1,
+                 path: str | None = None) -> str:
+    """The result variable a fenced block assigns (``Loss`` / ``Loss_1..3``).
+
+    Also rejects what the loss sandbox cannot run: ``import`` statements and
+    dunder names. *first_lineno* is the physical line of the body's first
+    line, for diagnostics.
+    """
+    try:
+        tree = ast.parse(body, mode="exec")
+    except SyntaxError as exc:
+        raise GladeSyntaxError(
+            f"invalid Python in ###### block: {exc.msg}",
+            first_lineno + (exc.lineno or 1) - 1, path) from None
+    names: list[str] = []
+    loose: list[str] = []
+    for node in tree.body:
+        targets: list = []
+        if isinstance(node, ast.Assign):
+            targets = list(node.targets)
+        elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
+            targets = [node.target]
+        for t in targets:
+            if not isinstance(t, ast.Name):
+                continue
+            if _BLOCK_TARGET_RE.match(t.id):
+                if t.id not in names:
+                    names.append(t.id)
+            elif _BLOCK_TARGET_LOOSE_RE.match(t.id):
+                loose.append(t.id)
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            raise GladeSyntaxError(
+                "import is not allowed in a ###### block (np and math are "
+                "provided as built-in variables)",
+                first_lineno + node.lineno - 1, path)
+        if (isinstance(node, ast.Name) and node.id.startswith("__")) or \
+                (isinstance(node, ast.Attribute) and node.attr.startswith("__")):
+            raise GladeSyntaxError(
+                "double-underscore names are not allowed in a ###### block",
+                first_lineno + node.lineno - 1, path)
+    if not names:
+        if loose:
+            raise GladeSyntaxError(
+                f"###### block assigns '{loose[0]}' but the result variable "
+                f"must be spelled 'Loss' (Loss_1 / Loss_2 / Loss_3 for a "
+                f"fine_tuning round)", first_lineno, path)
+        raise GladeSyntaxError(
+            "###### block must assign Loss (or Loss_1 / Loss_2 / Loss_3 for "
+            "a fine_tuning round)", first_lineno, path)
+    if len(names) > 1:
+        raise GladeSyntaxError(
+            f"###### block assigns {', '.join(names)}: one block defines "
+            f"exactly one of Loss / Loss_1 / Loss_2 / Loss_3",
+            first_lineno, path)
+    return names[0]
+
+
+def render_fenced_block(block: CodeBlock) -> str:
+    """The .dat text of a block: fence, body, fence (newline terminated)."""
+    body = block.source
+    if body and not body.endswith("\n"):
+        body += "\n"
+    return f"{FENCE}\n{body}{FENCE}\n"
 
 
 # ---------------------------------------------------------------------------
@@ -457,8 +573,36 @@ def parse_text(text: str, path: str | None = None) -> ParsedFile:
     Raises :class:`GladeSyntaxError` on malformed syntax.
     """
     parsed = ParsedFile(path=path)
-    symbols: dict[str, float] = parsed.symbols
+
+    class _RecordingSymbols(dict):
+        # records which names are READ (component params / expressions) so
+        # merge() can warn when one doubles as a reserved algorithm key —
+        # parse-time inlining would otherwise hide the double duty entirely
+        used: set = set()
+
+        def __getitem__(self, key):
+            self.used.add(key)
+            return super().__getitem__(key)
+
+    symbols: dict[str, float] = _RecordingSymbols()
+    symbols.used = set()
     seen_scalars: set[str] = set()
+
+    # ###### fenced Loss blocks are cut out BEFORE comment stripping and
+    # statement grouping: their body is Python, not .dat syntax
+    lines, blocks = extract_fenced_blocks(text, path)
+    for body, open_ln, close_ln in blocks:
+        name = block_target(body, open_ln + 1, path)
+        if name in seen_scalars:
+            raise GladeSyntaxError(
+                f"'{name}' is assigned more than once in this file", open_ln, path)
+        seen_scalars.add(name)
+        parsed.assignments.append(Assignment(
+            name=name,
+            value=CodeBlock(source=body, name=name, origin="file", lineno=open_ln),
+            source_file=path, lineno=open_ln))
+    if blocks:
+        text = "\n".join(lines)
 
     for stmt, lineno in _split_statements(text):
         m = _COMPONENT_RE.match(stmt)
@@ -483,6 +627,8 @@ def parse_text(text: str, path: str | None = None) -> ParsedFile:
             seen_scalars.add(key)
             parsed.assignments.append(assign)
 
+    parsed.symbols.update(symbols)
+    parsed.used_symbols = set(symbols.used)
     return parsed
 
 

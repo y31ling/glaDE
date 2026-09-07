@@ -72,8 +72,8 @@
         <img src="/assets/icon/Explorer.png" alt="Explorer" /></button>
       <button class="icon-btn" data-panel="template" data-i18n-title="ed.template" title="Template">
         <img src="/assets/icon/Template.png" alt="Template" /></button>
-      <button id="icon-unit" class="icon-btn" data-i18n-title="ed.unitsetting" title="Unit settings">
-        <img src="/static/icons/UnitSetting.png" alt="Unit settings" /></button>
+      <button id="icon-settings" class="icon-btn" data-i18n-title="ed.settings" title="Settings">
+        <img src="/static/icons/UnitSetting.png" alt="Settings" /></button>
     </div>
 
     <div id="side-panel">
@@ -119,6 +119,70 @@
       <div class="modal-title" id="modal-title"></div>
       <div class="modal-body" id="modal-body"></div>
       <div class="modal-actions" id="modal-actions"></div>
+    </div>
+  </div>
+
+  <!-- Editor settings dialog (own backdrop so #modal can stack on top) -->
+  <div id="settings-modal" class="modal-backdrop hidden">
+    <div class="settings-dlg">
+      <div class="set-grip set-grip-left" data-grip="left"
+           data-i18n-title="set.grip_edge" title="Drag to resize the dialog"></div>
+      <div class="set-grip set-grip-right" data-grip="right"
+           data-i18n-title="set.grip_edge" title="Drag to resize the dialog"></div>
+      <div class="settings-title">
+        <span data-i18n="set.title">Settings</span>
+        <button class="settings-close" id="set-close" title="Close">×</button>
+      </div>
+      <div class="settings-body">
+        <div class="set-nav">
+          <div class="set-nav-item active" data-page="unit" data-i18n="set.nav_unit">Unit Setting</div>
+          <div class="set-nav-item" data-page="costfn" data-i18n="set.nav_costfn">Cost Function</div>
+        </div>
+        <div class="set-split" id="set-split-nav" data-grip="nav"
+             data-i18n-title="set.grip_col" title="Drag to resize this column"></div>
+
+        <div class="set-content" id="set-content-unit"></div>
+
+        <div class="set-content hidden" id="set-content-costfn">
+          <div class="cf-toprow">
+            <label class="cf-field">
+              <span data-i18n="set.name">Preset name</span>
+              <input id="cf-name" placeholder="preset name" spellcheck="false" />
+            </label>
+            <label class="cf-field">
+              <span data-i18n="set.target">Apply as</span>
+              <select id="cf-target"></select>
+            </label>
+            <div class="cf-meta">
+              <span class="cf-meta-label" data-i18n="set.mode">mode</span>
+              <span class="cf-badge" id="cf-mode">point</span>
+              <span class="cf-badge" id="cf-nimg"></span>
+              <span class="cf-file" id="cf-file"></span>
+            </div>
+          </div>
+          <div id="cf-header" class="cf-header"></div>
+          <div class="cf-hsplit" data-hgrip="hdr" data-i18n-title="set.grip_hdr"
+               title="Drag to resize the variable list"></div>
+          <div id="cf-editor" class="cf-editor"></div>
+          <div class="cf-hsplit" data-hgrip="dlg" data-i18n-title="set.grip_dlg"
+               title="Drag to resize the editor and the dialog"></div>
+          <div id="cf-error" class="cf-error hidden"></div>
+        </div>
+
+        <div class="set-split hidden" id="set-split-side" data-grip="side"
+             data-i18n-title="set.grip_col" title="Drag to resize this column"></div>
+        <div class="set-side hidden" id="set-side-costfn">
+          <div class="set-side-head">
+            <span data-i18n="set.presets">Presets</span>
+            <div class="head-actions">
+              <button class="mini-btn" id="cf-new" data-i18n-title="set.new" title="New preset">＋</button>
+              <button class="mini-btn" id="cf-restore" data-i18n-title="set.restore" title="Restore built-ins">↺</button>
+            </div>
+          </div>
+          <div id="cf-preset-list" class="cf-preset-list"></div>
+        </div>
+      </div>
+      <div class="settings-actions" id="settings-actions"></div>
     </div>
   </div>
 

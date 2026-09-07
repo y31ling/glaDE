@@ -11,22 +11,62 @@ from scipy.optimize import linear_sum_assignment
 from scipy.spatial.distance import cdist
 
 
-def select_images(images, n_obs: int, allow_partial: bool = False):
+def select_images(images, n_obs: int, allow_partial: bool = False, cfg=None,
+                  lens_center=None, protect=None):
     """Pick the predicted images that should match the observations.
 
-    Mirrors the legacy rule: if exactly ``n_obs + 1`` images are found (e.g. a
-    faint central image from cuspy profiles), drop the lowest-magnification one;
-    if the count is anything other than ``n_obs`` afterwards, return ``None``
-    (the candidate is rejected by the objective).
+    ``cfg`` is the run's :class:`~core.optimize.loss.LossConfig` (duck-typed:
+    only ``center_image_ignore`` / ``ignore_center_mag`` / ``ignore_global_mag``
+    / ``lens_center_xy`` are read). ``cfg=None`` keeps the pre-V0.7.3 rule
+    bit-identically, as does ``center_image_ignore=False``:
 
-    With ``allow_partial`` (used when ``missing_img_penalty`` is active) a result
-    with *fewer* than ``n_obs`` images is no longer rejected: the available
-    images (possibly an empty list) are returned so the caller can score them and
-    add a per-missing-image penalty. An *over*-imaged result (more than
-    ``n_obs + 1``) is still rejected either way.
+    * legacy rule — if exactly ``n_obs + 1`` images are found, drop the
+      lowest-magnification one regardless of brightness or position.
+
+    With ``cfg.center_image_ignore`` (the V0.7.3 .dat default) the drop is
+    conditional instead: the image nearest the macro-lens centre — the classic
+    central-image location — is dropped only when its ``|mu| <
+    cfg.ignore_center_mag``; a brighter central image is treated as a real
+    extra image, so an over-imaged candidate now fails the count check below.
+    ``lens_center`` (model frame) overrides ``cfg.lens_center_xy``: scoring
+    paths that hold the concrete scene pass the candidate's actual lens
+    position (:func:`~core.optimize.loss.scene_lens_center`); the config-level
+    midpoint is only the scene-less fallback.
+
+    Independently, ``cfg.ignore_global_mag > 0`` first drops EVERY image with
+    ``|mu|`` below it (any count, any position) — EXCEPT images inside a
+    ``protect`` circle: ``protect`` is a list of model-frame ``(x, y,
+    r_arcsec)`` compact-perturber trigger zones (auto_check paths pass them),
+    where a single faint root can hide a bright micro-image cluster whose
+    Sigma|mu| the audit must still measure. Neither filter ever touches the
+    audit's zoomed cluster roots themselves — those are summed downstream of
+    this selection.
+
+    Count check: ``n_obs`` images are returned as-is. With ``allow_partial``
+    (used when ``missing_img_penalty`` is active) a result with *fewer* than
+    ``n_obs`` images is returned so the caller can score it plus a per-missing-
+    image penalty. Anything still over ``n_obs`` returns ``None`` (the
+    candidate is rejected by the objective).
     """
     images = list(images)
-    if len(images) == n_obs + 1:
+    if cfg is not None:
+        g = float(getattr(cfg, "ignore_global_mag", 0.0) or 0.0)
+        if g > 0.0:
+            def _protected(im) -> bool:
+                return bool(protect) and any(
+                    (im[0] - px) ** 2 + (im[1] - py) ** 2 <= r * r
+                    for (px, py, r) in protect)
+            images = [im for im in images
+                      if abs(im[2]) >= g or _protected(im)]
+    if cfg is not None and getattr(cfg, "center_image_ignore", False):
+        if images:
+            cx, cy = (lens_center if lens_center is not None
+                      else getattr(cfg, "lens_center_xy", (0.0, 0.0)))
+            d2 = [(im[0] - cx) ** 2 + (im[1] - cy) ** 2 for im in images]
+            ci = int(np.argmin(d2))
+            if abs(images[ci][2]) < float(getattr(cfg, "ignore_center_mag", 0.1)):
+                images = [im for i, im in enumerate(images) if i != ci]
+    elif len(images) == n_obs + 1:
         abs_mags = [abs(im[2]) for im in images]
         drop = int(np.argmin(abs_mags))
         images = [im for i, im in enumerate(images) if i != drop]

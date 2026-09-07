@@ -59,6 +59,13 @@ class LogProbability:
         scene = self.problem.make_scene(theta)
         try:
             images = self.backend().compute_images(scene)
+        except ImportError:
+            # Never a property of the candidate: the engine extension is not
+            # importable at all. Folding that into -inf makes every sample look
+            # like an unphysical model, which reads as a *result* -- an offline
+            # tool run without the service's PYTHONPATH then reports "0 finite
+            # points" and the posterior looks pathological rather than absent.
+            raise
         except Exception:  # noqa: BLE001
             return -np.inf
         # point_source_loss applies the same missing_img_penalty as the DE
@@ -76,7 +83,8 @@ class LogProbability:
             except Exception:  # noqa: BLE001 — fail safe to the plain loss
                 loss = None
         if loss is None:
-            loss = point_source_loss(images, self.obs, self.loss_cfg)
+            loss = point_source_loss(images, self.obs, self.loss_cfg,
+                                     scene=scene)
         if loss >= INVALID_LOSS or not np.isfinite(loss):
             return -np.inf
         return -0.5 * loss
@@ -147,7 +155,12 @@ class BatchedGPULogProbability:
 
     def __init__(self, problem: OptProblem, obs: ObsData, loss_cfg: LossConfig):
         from ..optimize.batched import BatchedGPUObjective
-        self.obj = BatchedGPUObjective(problem, obs, loss_cfg)
+        # audit_gates=False: the optimizer's loss gates (V0.7.2) skip the
+        # micro-solve for non-competitive candidates, which is fine when only
+        # the best matters — but every walker's likelihood shapes the
+        # posterior, so MCMC keeps the audit unconditional.
+        self.obj = BatchedGPUObjective(problem, obs, loss_cfg,
+                                       audit_gates=False)
         b = problem.bounds
         self.lo = np.array([x[0] for x in b], dtype=float)
         self.hi = np.array([x[1] for x in b], dtype=float)

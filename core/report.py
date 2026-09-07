@@ -169,8 +169,18 @@ def make_triptych(opt_result: OptResult,
                   backend: Optional[Union[str, Backend]] = None,
                   crit_file: Optional[str] = None,
                   suptitle: str = "GLADE result",
-                  show_2sigma: bool = False) -> str:
-    """Render the result triptych for ``opt_result``; returns ``output_file``."""
+                  show_2sigma: bool = False,
+                  micro_audit: Optional[dict] = None) -> str:
+    """Render the result triptych for ``opt_result``; returns ``output_file``.
+
+    ``micro_audit`` is the verify-layer audit dict (``per_image`` aligned with
+    the observed images). When given, any image the audit resolved into an
+    unresolved micro-image cluster has its model magnification replaced by the
+    physical cluster flux ``Sigma|mu_i|`` (signed with the matched root's
+    parity), so the figure shows the real observable rather than the
+    single-root value. The ``mu@obs`` diagnostic stays single-root on purpose:
+    the bar-vs-dot gap visualizes exactly what the blind spot hides.
+    """
     # Choose the image engine for the figure:
     #  * explicit Backend object (e.g. a test fake) -> used as-is;
     #  * a GPU run -> the SAME batched solver that drove the optimization, so the
@@ -194,7 +204,18 @@ def make_triptych(opt_result: OptResult,
             fb = opt_result.backend if opt_result.backend in ("cpu", "gpu", "glafic") else "cpu"
             images = make_backend(fb).compute_images(opt_result.scene)
 
-    sel = select_images(images, obs.n) if images else None
+    from .optimize.loss import LossConfig, scene_lens_center
+    lc = LossConfig.from_cfg(opt_result.problem.cfg)
+    protect = None
+    if (lc.ignore_global_mag > 0.0
+            and bool(opt_result.problem.cfg.algorithm.get("auto_check", True))):
+        from .micro_audit import find_compact_perturbers
+        protect = [(p.x, p.y, p.r_trig_mas / 1000.0)
+                   for p in find_compact_perturbers(opt_result.scene)] or None
+    sel = (select_images(images, obs.n, cfg=lc,
+                         lens_center=scene_lens_center(opt_result.scene),
+                         protect=protect)
+           if images else None)
     if sel is None:
         n = 0 if not images else len(images)
         raise ValueError(
@@ -229,6 +250,17 @@ def make_triptych(opt_result: OptResult,
     mu_at_obs = mag_at_points(opt_result.scene, obs_model_xy, _muobs_prefix)
     mu_at_obs_pred = (np.asarray(mu_at_obs, dtype=float)
                       if mu_at_obs is not None else matched_mag)
+
+    if micro_audit:
+        matched_mag = np.array(matched_mag, dtype=float)
+        for i, entry in enumerate(micro_audit.get("per_image") or []):
+            if i >= len(matched_mag):
+                break
+            total = entry.get("sum_abs_mu")
+            if int(entry.get("n_micro") or 1) > 1 and total:
+                single = float(entry.get("mu_single") or matched_mag[i])
+                sign = -1.0 if single < 0 else 1.0
+                matched_mag[i] = sign * float(total)
     # the magnification panel follows the loss convention (abs_mag, default
     # True: |mu| bars upward from 0; False keeps the signed values)
     abs_mag = bool(opt_result.problem.cfg.algorithm.get("abs_mag", True))
@@ -269,7 +301,8 @@ def write_glade_output(opt_result: OptResult, output_dir: str,
 
     Returns the written path. Works for both point and extend results.
     """
-    from .format.values import Bounds, Fixed, SharedBounds
+    from .format.parser import render_fenced_block
+    from .format.values import Bounds, CodeBlock, Fixed, SharedBounds
     from .translate.convert import _num
 
     problem = opt_result.problem
@@ -282,6 +315,10 @@ def write_glade_output(opt_result: OptResult, output_dir: str,
         filename = f"glade_output_{run_name}.dat"
 
     def render_scalar(name: str, val) -> Optional[str]:
+        if isinstance(val, CodeBlock):
+            # V0.8 cost function: re-emit as the fenced block so the output
+            # file is self-contained (the block may have come from a preset)
+            return render_fenced_block(val).rstrip("\n")
         if isinstance(val, SharedBounds):
             fitted = ov.get(("var", val.name))
             if fitted is None:

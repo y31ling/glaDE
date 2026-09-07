@@ -130,6 +130,74 @@ def test_abs_mag_loss_convention():
     assert LossConfig.from_cfg(cfg2).abs_mag is True
 
 
+def test_mag_trend_coef():
+    """One-sided |mu| headroom prior (V0.7.2): positive image penalizes
+    pred > obs, negative image penalizes pred < obs (signed) — both are
+    coef * max(0, |pred| - |obs|) per matched image; independent of abs_mag;
+    default 0 is bit-identical to the pre-V0.7.2 loss."""
+    from core.format.diagnostics import ERROR
+    from core.optimize.loss import LossConfig, ml_loss
+    delta = np.array([0.0, 0.0])
+    sigma = np.array([1.0, 1.0])
+    err = np.array([1.0, 1.0])
+    obs_mag = np.array([9.1, -35.6])       # one positive, one negative image
+    base_cfg = LossConfig(coef_a=1.0, coef_b=1.0)
+    trend_cfg = LossConfig(coef_a=1.0, coef_b=1.0, mag_trend_coef=2.0)
+
+    # under-prediction on both parities: zero trend penalty
+    under = np.array([8.0, -30.0])         # |8| < 9.1, |-30| < 35.6
+    assert math.isclose(ml_loss(delta, under, obs_mag, err, sigma, trend_cfg),
+                        ml_loss(delta, under, obs_mag, err, sigma, base_cfg))
+    # over-prediction: 2.0 * ((12 - 9.1) + (40 - 35.6))
+    over = np.array([12.0, -40.0])
+    assert math.isclose(
+        ml_loss(delta, over, obs_mag, err, sigma, trend_cfg)
+        - ml_loss(delta, over, obs_mag, err, sigma, base_cfg),
+        2.0 * ((12.0 - 9.1) + (40.0 - 35.6)))
+    # the trend term is the same under the signed comparison
+    sgn_cfg = LossConfig(coef_a=1.0, coef_b=1.0, abs_mag=False,
+                         mag_trend_coef=2.0)
+    sgn_base = LossConfig(coef_a=1.0, coef_b=1.0, abs_mag=False)
+    assert math.isclose(
+        ml_loss(delta, over, obs_mag, err, sigma, sgn_cfg)
+        - ml_loss(delta, over, obs_mag, err, sigma, sgn_base),
+        2.0 * ((12.0 - 9.1) + (40.0 - 35.6)))
+
+    # .dat plumbing incl. the UPPER alias
+    cfg, _ = lint_text(TEST_CFG + "mag_trend_coef = 0.5\n", backend="cpu",
+                       with_defaults=True)
+    assert LossConfig.from_cfg(cfg).mag_trend_coef == 0.5
+    cfg2, _ = lint_text(TEST_CFG + "MAG_TREND_COEF = 0.25\n", backend="cpu",
+                        with_defaults=True)
+    assert LossConfig.from_cfg(cfg2).mag_trend_coef == 0.25
+    assert LossConfig.from_cfg(cfg2).coef_a == 4.0   # default untouched
+    # a negative coefficient would reward over-prediction: hard ERROR
+    _, issues = lint_text(TEST_CFG + "mag_trend_coef = -1\n", backend="cpu",
+                          with_defaults=True)
+    assert any(i.severity == ERROR and i.code == "bad_mag_trend_coef"
+               for i in issues), issues
+    # reserved-name collision (pre-V0.7.2 .dat used the name as its own
+    # constant referenced from a component): resolves, but WARNS that the
+    # same assignment now configures the algorithm key
+    coll = (TEST_CFG.replace(
+        "'point1': (1, 'point', lens_z, {1e5, 1e7}, {-0.30, -0.20}, {-0.05, 0.05})",
+        "mag_trend_coef = 118.0\n"
+        "'point1': (1, 'point', lens_z, mag_trend_coef, {-0.30, -0.20}, "
+        "{-0.05, 0.05})"))
+    cfg3, issues3 = lint_text(coll, backend="cpu", with_defaults=True)
+    assert any(i.code == "reserved_key_ref" for i in issues3), issues3
+    assert cfg3.components[0].params[0].value == 118.0     # still resolves
+    # ...and the {lo,hi} collision error carries the rename hint
+    coll2 = (TEST_CFG.replace(
+        "'point1': (1, 'point', lens_z, {1e5, 1e7}, {-0.30, -0.20}, {-0.05, 0.05})",
+        "mag_trend_coef = {1e5, 1e7}\n"
+        "'point1': (1, 'point', lens_z, mag_trend_coef, {-0.30, -0.20}, "
+        "{-0.05, 0.05})"))
+    _, issues4 = lint_text(coll2, backend="cpu", with_defaults=True)
+    assert any(i.code == "unresolved_ref" and "rename" in i.message
+               for i in issues4), issues4
+
+
 def test_problem_shared_user_variable():
     """A {lo,hi} user variable referenced by several components is ONE search
     dimension; make_scene injects the same fitted value at every site."""
@@ -254,8 +322,11 @@ def test_point_source_loss_missing_penalty():
     )
     full = [(0.0, 0.0, 10.0), (1.0, 0.0, 10.0), (0.0, 1.0, 10.0), (1.0, 1.0, 10.0)]
 
-    disabled = LossConfig(missing_img_penalty=0.0)
-    enabled = LossConfig(missing_img_penalty=500.0)
+    # center_image_ignore=False pins the pre-V0.7.3 selection rule this test
+    # was written against (an obs image sits exactly on the default lens
+    # centre, so the conditional rule would reject the +1 case instead).
+    disabled = LossConfig(missing_img_penalty=0.0, center_image_ignore=False)
+    enabled = LossConfig(missing_img_penalty=500.0, center_image_ignore=False)
 
     # exact image count -> ~0 loss whether or not the penalty is on
     assert point_source_loss(full, obs, disabled) < 1e-9
@@ -278,6 +349,184 @@ def test_point_source_loss_missing_penalty():
     assert math.isclose(loss2, 1000.0, rel_tol=1e-9)
     assert math.isclose(loss0, 2000.0, rel_tol=1e-9)
     assert loss3 < loss2 < loss0                      # strictly graded by shortfall
+
+
+def test_select_images_center_rule():
+    from core.optimize.loss import LossConfig
+    from core.optimize.matching import select_images
+
+    quad = [(-0.27, 0.0, -35.6), (0.12, -0.22, 15.7),
+            (0.24, 0.23, -7.5), (-0.13, 0.32, 9.1)]
+    faint_central = (0.01, -0.005, 0.03)
+    bright_central = (0.01, -0.005, 0.5)
+
+    # NB: the bare-dataclass default is the LEGACY rule; the .dat default True
+    # is applied by LossConfig.from_cfg (see the plumbing test below)
+    lc = LossConfig(center_image_ignore=True)   # ignore_center_mag=0.1
+    # faint central image (|mu| < 0.1) nearest the lens centre -> dropped
+    sel = select_images(quad + [faint_central], 4, cfg=lc)
+    assert sel is not None and len(sel) == 4
+    assert faint_central not in sel
+    # a brighter central image counts as a real 5th image -> rejected
+    assert select_images(quad + [bright_central], 4, cfg=lc) is None
+    # the threshold is a strict '<': |mu| exactly at 0.1 is kept -> rejected
+    assert select_images(quad + [(0.01, -0.005, 0.1)], 4, cfg=lc) is None
+    # raising ignore_center_mag forgives the brighter central image
+    lc_loose = LossConfig(center_image_ignore=True, ignore_center_mag=0.6)
+    sel = select_images(quad + [bright_central], 4, cfg=lc_loose)
+    assert sel is not None and bright_central not in sel
+    # the rule keys on distance to lens_center_xy, not on faintness: with the
+    # centre placed on a bright quad image the faint extra is not the nearest
+    # image, so it is kept and the candidate is over-imaged -> rejected
+    lc_off = LossConfig(center_image_ignore=True, lens_center_xy=(-0.27, 0.0))
+    assert select_images(quad + [faint_central], 4, cfg=lc_off) is None
+    # a lens_center= override wins over cfg.lens_center_xy (scene-holding
+    # callers pass the candidate's actual lens position)
+    sel = select_images(quad + [faint_central], 4, cfg=lc_off,
+                        lens_center=(0.0, 0.0))
+    assert sel is not None and faint_central not in sel
+    # the conditional drop also fires at exactly n_obs images (count logic
+    # only runs afterwards): 4 predicted incl. a faint central -> 3 -> reject,
+    # unless allow_partial lets the missing-image penalty grade it
+    four_with_central = quad[:3] + [faint_central]
+    assert select_images(four_with_central, 4, cfg=lc) is None
+    sel = select_images(four_with_central, 4, allow_partial=True, cfg=lc)
+    assert sel is not None and len(sel) == 3
+    # center_image_ignore=False restores the unconditional faintest drop ...
+    lc_legacy = LossConfig(center_image_ignore=False)
+    sel = select_images(quad + [bright_central], 4, cfg=lc_legacy)
+    assert sel is not None and bright_central not in sel
+    # ... a bare LossConfig() IS that legacy config (from_cfg supplies the
+    # .dat default True) ...
+    assert LossConfig().center_image_ignore is False
+    sel = select_images(quad + [bright_central], 4, cfg=LossConfig())
+    assert sel is not None and bright_central not in sel
+    # ... and cfg=None is the pre-V0.7.3 signature -> same legacy drop
+    sel = select_images(quad + [bright_central], 4)
+    assert sel is not None and bright_central not in sel
+
+
+def test_select_images_global_mag_filter():
+    from core.optimize.loss import LossConfig
+    from core.optimize.matching import select_images
+
+    quad = [(-0.27, 0.0, -35.6), (0.12, -0.22, 15.7),
+            (0.24, 0.23, -7.5), (-0.13, 0.32, 9.1)]
+    # two faint extras AWAY from the centre are removed by the global cut
+    extras = [(0.4, 0.4, 0.02), (-0.4, -0.35, -0.04)]
+    lc = LossConfig(center_image_ignore=True, ignore_global_mag=0.05)
+    sel = select_images(quad + extras, 4, cfg=lc)
+    assert sel is not None and len(sel) == 4
+    # default 0.0 = off: the same list stays over-imaged by 2 -> rejected
+    # (the centre rule may drop at most one image, and none is central here)
+    assert select_images(quad + extras, 4,
+                         cfg=LossConfig(center_image_ignore=True)) is None
+    # the cut is strict '<': an image exactly at the threshold survives (and,
+    # being bright and non-central, over-images the candidate)
+    sel = select_images(quad + [(0.4, 0.4, 0.05)], 4, cfg=lc)
+    assert sel is None
+    # a protect zone exempts a below-cut image (the micro-image guard's seed):
+    # it survives, is nearest nothing central, and over-images the candidate
+    faint_seed = (0.4, 0.4, 0.02)
+    sel = select_images(quad + [faint_seed], 4, cfg=lc,
+                        protect=[(0.4, 0.4, 0.001)])
+    assert sel is None
+    # without the zone the same image is cut -> the quad passes
+    sel = select_images(quad + [faint_seed], 4, cfg=lc)
+    assert sel is not None and len(sel) == 4
+    # the cut can leave FEWER than n_obs: rejected unless allow_partial
+    faint_quad = quad[:3] + [(0.3, -0.3, 0.01)]
+    assert select_images(faint_quad, 4, cfg=lc) is None
+    sel = select_images(faint_quad, 4, allow_partial=True, cfg=lc)
+    assert sel is not None and len(sel) == 3
+
+
+def test_center_image_keys_config_plumbing():
+    from core.optimize.loss import LossConfig, derive_lens_center
+    cfg = _cfg()
+    lc = LossConfig.from_cfg(cfg)
+    assert lc.center_image_ignore is True             # .dat default on
+    assert lc.ignore_center_mag == 0.1
+    assert lc.ignore_global_mag == 0.0
+    # no component is role 'lens' (point = substructure) -> falls back to the
+    # first component; optimizable {lo, hi} positions use the midpoint:
+    # point1 x {-0.30, -0.20} -> -0.25, y {-0.05, 0.05} -> 0.0
+    assert abs(lc.lens_center_xy[0] - (-0.25)) < 1e-12
+    assert abs(lc.lens_center_xy[1] - 0.0) < 1e-12
+    assert derive_lens_center(cfg) == lc.lens_center_xy
+
+    cfg2, issues = lint_text(
+        TEST_CFG + "\ncenter_image_ignore = False\nignore_center_mag = 0.25\n"
+        "IGNORE_GLOBAL_MAG = 0.02\n", backend="cpu", with_defaults=True)
+    assert not any(i.is_error for i in issues), [str(i) for i in issues]
+    lc2 = LossConfig.from_cfg(cfg2)
+    assert lc2.center_image_ignore is False
+    assert lc2.ignore_center_mag == 0.25
+    assert lc2.ignore_global_mag == 0.02              # via the UPPER-case alias
+
+    # {lo, hi} / negative values are validation ERRORs, not from_cfg crashes
+    _, bad1 = lint_text(TEST_CFG + "\nignore_center_mag = {0.05, 0.2}\n",
+                        backend="cpu", with_defaults=True)
+    assert any(i.is_error and "ignore_center_mag" in str(i) for i in bad1)
+    _, bad2 = lint_text(TEST_CFG + "\nignore_global_mag = -0.3\n",
+                        backend="cpu", with_defaults=True)
+    assert any(i.is_error and "ignore_global_mag" in str(i) for i in bad2)
+
+
+def test_derive_lens_center_shared_bounds_unit_scale():
+    """A shared {lo, hi} position is dimensionless: its slot's unit_scales
+    factor (non-default UnitSetting, e.g. comp_pos in mas) must convert the
+    midpoint to engine arcsec, exactly as scene injection does."""
+    from core.format.config import GladeConfig
+    from core.format.values import Component, Fixed, SharedBounds
+    from core.optimize.loss import derive_lens_center
+
+    comp = Component(
+        name="sie1", type="sie", z=Fixed(0.216),
+        params=[Fixed(200.0), SharedBounds(90.0, 110.0, name="lx"),
+                Fixed(0.04)],
+        unit_scales=[1.0, 0.001, 1.0])   # x authored in mas
+    cfg = GladeConfig()
+    cfg.components.append(comp)
+    cx, cy = derive_lens_center(cfg)
+    assert abs(cx - 0.1) < 1e-12         # 0.5*(90+110) * 0.001, NOT 100.0
+    assert abs(cy - 0.04) < 1e-12
+
+
+def test_point_source_loss_scene_center_override():
+    """Scene-holding paths follow the candidate's ACTUAL lens position: an
+    off-centre lens with a faint image at ITS centre drops that image even
+    though the config-level lens_center_xy points elsewhere."""
+    from core.optimize.loss import LossConfig, scene_lens_center
+    from core.optimize.objective import INVALID_LOSS, point_source_loss
+    from core.optimize.scene import ObsData, Scene, SceneComponent
+
+    obs = ObsData(
+        positions=np.array([[-0.07, 0.0], [0.47, 0.0],
+                            [0.2, -0.27], [0.2, 0.27]]),
+        magnifications=np.array([10.0, 10.0, 10.0, 10.0]),
+        mag_errors=np.array([1.0, 1.0, 1.0, 1.0]),
+        pos_sigma_mas=np.array([1.0, 1.0, 1.0, 1.0]),
+        center_offset=(0.0, 0.0),
+    )
+    quad = [(-0.07, 0.0, 10.0), (0.47, 0.0, 10.0),
+            (0.2, -0.27, 10.0), (0.2, 0.27, 10.0)]
+    faint_central = (0.2, 0.01, 0.02)    # at the LENS centre (0.2, 0), not (0,0)
+    scene = Scene(omega=0.3, lam=0.7, weos=-1.0, hubble=0.7,
+                  xmin=-0.5, ymin=-0.5, xmax=0.5, ymax=0.5,
+                  pix_ext=0.01, pix_poi=0.2, maxlev=5,
+                  source_z=0.409, source_x=0.0, source_y=0.0,
+                  components=[SceneComponent(
+                      "sie", 0.216, [200.0, 0.2, 0.0, 0.3, 45.0, 0.0])])
+    assert scene_lens_center(scene) == (0.2, 0.0)
+
+    lc = LossConfig(center_image_ignore=True)   # lens_center_xy stays (0, 0)
+    # without the scene the config centre (0,0) picks the bright image at
+    # (-0.07, 0) -> kept -> over-imaged -> rejected
+    assert point_source_loss(quad + [faint_central], obs, lc) >= INVALID_LOSS
+    # with the scene the candidate's real centre finds the faint image -> ~0
+    assert point_source_loss(quad + [faint_central], obs, lc,
+                             scene=scene) < 1e-9
 
 
 def test_objective_routes_missing_penalty():

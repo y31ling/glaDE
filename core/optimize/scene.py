@@ -19,6 +19,9 @@ class SceneComponent:
     glafic_type: str          # keyword passed to set_lens (engine model name)
     z: float                  # redshift
     params: list[float]       # p1..pk in glafic order (padded to 7 on emit)
+    # user's Nl/Ns index-suffix classification ('lens' | 'substructure'),
+    # None when unmarked; consumed by micro_audit.find_compact_perturbers
+    category_override: Optional[str] = None
 
 
 @dataclass
