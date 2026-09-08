@@ -446,6 +446,192 @@ def test_legacy_general_cross_parity():
     np.testing.assert_allclose(b, a, rtol=1e-9, atol=0.0)
 
 
+# --------------------------------------------------------------------------- #
+# CUDA out-of-memory: halve the chunk and retry, and never fake an optimization
+# --------------------------------------------------------------------------- #
+
+def test_chunk_size_dat_key():
+    """`chunk_size` is the knob a WebUI-only user can reach, so it must outrank
+    the environment override and be validated like any other .dat key."""
+    from core.optimize.batched import resolve_chunk
+
+    prev = os.environ.pop("GLADE_GPU_CHUNK", None)
+    try:
+        plain, _ = lint_text(FREE_SIE, "c.dat", with_defaults=True)
+        assert resolve_chunk(plain, heavy=True, fp32_fields=False) == (32, "auto")
+        assert resolve_chunk(plain, heavy=True, fp32_fields=True) == (64, "auto")
+        assert resolve_chunk(plain, heavy=False) == (128, "auto")
+        assert resolve_chunk(None, heavy=True) == (32, "auto")
+
+        os.environ["GLADE_GPU_CHUNK"] = "99"
+        assert resolve_chunk(plain, heavy=True) == (99, "env")
+
+        for text, want in (("chunk_size = 8", 8), ("CHUNK_SIZE = 6", 6),
+                           ("gpu_chunk = 4", 4), ("GPU_CHUNK_SIZE = 2", 2)):
+            cfg, issues = lint_text(FREE_SIE + text + "\n", "c.dat",
+                                    with_defaults=True, backend="gpu")
+            assert not any(i.is_error for i in issues), (text, [str(i) for i in issues])
+            # the .dat wins over the env override that is still set here
+            assert resolve_chunk(cfg, heavy=True) == (want, "chunk_size"), text
+
+        os.environ["GLADE_GPU_CHUNK"] = "not-an-int"      # warned, not fatal
+        assert resolve_chunk(plain, heavy=True) == (32, "auto")
+    finally:
+        if prev is None:
+            os.environ.pop("GLADE_GPU_CHUNK", None)
+        else:
+            os.environ["GLADE_GPU_CHUNK"] = prev
+
+    for bad in ("chunk_size = 0", "chunk_size = -4", "chunk_size = 3.5",
+                "chunk_size = 'auto'"):
+        cfg, issues = lint_text(FREE_SIE + bad + "\n", "c.dat",
+                                with_defaults=True, backend="gpu")
+        assert any(i.code == "bad_chunk_size" for i in issues), bad
+    # a malformed value that survived into a config is warned about, not raised
+    cfg, _ = lint_text(FREE_SIE, "c.dat", with_defaults=True)
+    cfg.algorithm["chunk_size"] = "auto"
+    assert resolve_chunk(cfg, heavy=True)[1] == "auto"
+    # CPU runs are told the key does nothing for them
+    cfg, issues = lint_text(FREE_SIE + "chunk_size = 8\n", "c.dat",
+                            with_defaults=True, backend="cpu")
+    assert any(i.code == "chunk_size_unused" for i in issues)
+
+
+def test_chunk_size_drives_the_objective():
+    if not _torch_ready():
+        print("  (skipped: torch/rhongomyniad not importable)")
+        return
+    from core.optimize.batched import BatchedGPUObjective
+    from core.optimize.scene import build_obs
+    from core.optimize.loss import LossConfig
+    from core.optimize.problem import OptProblem
+
+    prev = os.environ.pop("GLADE_GPU_CHUNK", None)
+    try:
+        os.environ["GLADE_GPU_CHUNK"] = "64"
+        cfg, _ = lint_text(FREE_SIE + "chunk_size = 3\n", "c.dat",
+                           with_defaults=True, backend="gpu")
+        problem = OptProblem(cfg)
+        obj = BatchedGPUObjective(problem, build_obs(cfg), LossConfig.from_cfg(cfg))
+        rng = np.random.default_rng(31)
+        lo = np.array([b[0] for b in problem.bounds])
+        hi = np.array([b[1] for b in problem.bounds])
+        cands = (lo + (hi - lo) * rng.uniform(0.3, 0.7, size=(7, len(lo)))).T
+        got = obj(cands)
+        assert obj._cache["chunk"] == 3, obj._cache["chunk"]   # .dat beat the env
+
+        os.environ["GLADE_GPU_CHUNK"] = "1"
+        cfg2, _ = lint_text(FREE_SIE, "c.dat", with_defaults=True,
+                            backend="gpu")
+        p2 = OptProblem(cfg2)
+        ref = BatchedGPUObjective(p2, build_obs(cfg2), LossConfig.from_cfg(cfg2))(cands)
+    finally:
+        if prev is None:
+            os.environ.pop("GLADE_GPU_CHUNK", None)
+        else:
+            os.environ["GLADE_GPU_CHUNK"] = prev
+    assert np.array_equal(ref, got), (ref, got)     # chunking is pure batching
+
+
+def test_oom_predicate():
+    from core.optimize.batched import _is_oom
+    assert _is_oom(RuntimeError("CUDA out of memory. Tried to allocate 6.29 GiB"))
+    assert _is_oom(type("OutOfMemoryError", (Exception,), {})())   # torch's own class
+    assert not _is_oom(RuntimeError("shape mismatch"))
+    assert not _is_oom(ValueError("out of memory"))       # only RuntimeError/OOM class
+
+
+def test_oom_halves_the_chunk_and_keeps_the_losses():
+    """An OOM must be answered by a smaller chunk, not by INVALID_LOSS: chunking
+    is pure batching, so the losses have to come out bit-identical."""
+    if not _torch_ready():
+        print("  (skipped: torch/rhongomyniad not importable)")
+        return
+    from core.optimize.batched import BatchedGPUObjective
+    cfg, problem, _ = _objective(FREE_SIE)
+    rng = np.random.default_rng(23)
+    lo = np.array([b[0] for b in problem.bounds])
+    hi = np.array([b[1] for b in problem.bounds])
+    cands = (lo + (hi - lo) * rng.uniform(0.3, 0.7, size=(8, len(lo)))).T
+
+    prev = os.environ.pop("GLADE_GPU_CHUNK", None)
+    try:
+        os.environ["GLADE_GPU_CHUNK"] = "1"
+        ref = BatchedGPUObjective(problem, _objective(FREE_SIE)[2].obs,
+                                  _objective(FREE_SIE)[2].loss_cfg)(cands)
+        os.environ["GLADE_GPU_CHUNK"] = "8"
+        obj = _objective(FREE_SIE)[2]
+        obj._evaluate(cands[:, :1])                       # build the cache
+        real = obj._solve_general
+        state = {"fails": 0}
+
+        def flaky(arr_t):                 # arr_t is (ndim, chunk): axis 1 is the chunk
+            if arr_t.shape[1] > 2:                        # OOM until the chunk is 2
+                state["fails"] += 1
+                raise RuntimeError("CUDA out of memory. Tried to allocate 6.29 GiB")
+            return real(arr_t)
+
+        obj._solve_general = flaky
+        got = obj(cands)
+    finally:
+        if prev is None:
+            os.environ.pop("GLADE_GPU_CHUNK", None)
+        else:
+            os.environ["GLADE_GPU_CHUNK"] = prev
+    assert state["fails"] == 2, state          # 8 -> 4 -> 2
+    assert obj._cache["chunk"] == 2
+    assert np.array_equal(ref, got), (ref, got)
+    assert getattr(obj, "_fail_streak", 0) == 0          # a handled OOM is not a failure
+
+
+def test_whole_population_failure_stops_the_run():
+    """A generation that cannot score ANY candidate is not an optimization; after
+    a few of them the objective must raise instead of returning a flat
+    INVALID_LOSS landscape that DE early-stops on."""
+    if not _torch_ready():
+        print("  (skipped: torch/rhongomyniad not importable)")
+        return
+    from core.optimize.batched import _MAX_FAIL_STREAK, BatchedGPUObjective
+    from core.optimize.objective import INVALID_LOSS
+    cfg, problem, obj = _objective(FREE_SIE)
+    rng = np.random.default_rng(29)
+    lo = np.array([b[0] for b in problem.bounds])
+    hi = np.array([b[1] for b in problem.bounds])
+    cands = (lo + (hi - lo) * rng.uniform(0.3, 0.7, size=(3, len(lo)))).T
+
+    def dead(_arr):
+        raise RuntimeError("boom")
+
+    obj._evaluate = dead
+    for k in range(_MAX_FAIL_STREAK - 1):                 # tolerated: a hiccup
+        assert np.all(obj(cands) >= INVALID_LOSS)
+    try:
+        obj(cands)
+    except RuntimeError as exc:
+        assert "not optimizing" in str(exc) and "boom" in str(exc)
+    else:
+        raise AssertionError("kept returning INVALID_LOSS forever")
+
+    # ... and one good generation clears the streak
+    cfg, problem, obj2 = _objective(FREE_SIE)
+    real = obj2._evaluate
+    calls = {"n": 0}
+
+    def flaky(arr):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("boom")
+        return real(arr)
+
+    obj2._evaluate = flaky
+    assert np.all(obj2(cands) >= INVALID_LOSS)            # 1st: tolerated
+    obj2(cands)                                            # 2nd: fine
+    assert obj2._fail_streak == 0
+    obj2._evaluate = dead
+    for k in range(_MAX_FAIL_STREAK - 1):                 # streak restarted from 0
+        assert np.all(obj2(cands) >= INVALID_LOSS)
+
+
 def _run_all() -> int:
     funcs = sorted((n, f) for n, f in globals().items()
                    if n.startswith("test_") and callable(f))

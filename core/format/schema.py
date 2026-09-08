@@ -417,12 +417,28 @@ ALGORITHM_KEYS = (
     # BIPOP-CMA-ES (core/optimize/cmaes.py)
     "CMAES_MAXEVALS", "CMAES_SEED", "CMAES_SIGMA0", "CMAES_POPSIZE",
     "CMAES_RESTARTS", "CMAES_TOLFUN", "CMAES_TOLX", "CMAES_WORKERS",
+    # user termination on the incumbent, ending the WHOLE BIPOP search
+    # (Hansen's TolFun/TolX/Stagnation only end the current restart):
+    # CMAES_STOP_AT_LOSS = target loss, absent = off. This is the one to use.
+    # CMAES_EARLY_STOPPING (default False, never inherited from EARLY_STOPPING)
+    # DOESN'T WORK under BIPOP -- the incumbent is frozen by construction for
+    # hundreds of generations after every restart, so the patience counter
+    # fires on a healthy restart; see core/optimize/cmaes.py. Its
+    # CMAES_EARLY_STOP_PATIENCE / CMAES_ATOL / CMAES_TOL fall back to the DE
+    # keys, exactly as CMAES_SEED / CMAES_WORKERS already do.
+    "CMAES_STOP_AT_LOSS", "CMAES_EARLY_STOPPING", "CMAES_EARLY_STOP_PATIENCE",
+    "CMAES_ATOL", "CMAES_TOL",
     # jSO (core/optimize/jso.py)
     "JSO_MAXEVALS", "JSO_SEED", "JSO_NP_INIT", "JSO_NP_MIN", "JSO_H",
     "JSO_ARC_RATE", "JSO_PBEST_MAX", "JSO_WORKERS",
     # GPU compute precision for the batched GPU paths: 64 = fp64, 48 = mixed
     # (fp32 fields/triangle test + fp64 Newton refine), 32 = fp32.
     "gpu_precision",
+    # chunk_size: how many DE candidates the batched GPU path evaluates per
+    # CUDA pass. Absent = automatic (a model-set/precision heuristic, halved
+    # on a CUDA out-of-memory until it fits). Set it to pin the value and skip
+    # that probing; it is pure batching, so it never changes a loss.
+    "chunk_size",
     "LOSS_COEF_A", "LOSS_COEF_B", "LOSS_PENALTY_PL", "missing_img_penalty",
     # V0.8 explicit cost function (fenced blocks, see LOSS_BLOCK_KEYS)
     "Loss", "Loss_1", "Loss_2", "Loss_3",
@@ -479,6 +495,10 @@ SCALAR_ALIASES = {"lambda": "lambda_cosmo",
                   "IGNORE_CENTER_MAG": "ignore_center_mag",
                   "IGNORE_GLOBAL_MAG": "ignore_global_mag",
                   "GPU_PRECISION": "gpu_precision",
+                  "CHUNK_SIZE": "chunk_size",
+                  "gpu_chunk": "chunk_size",
+                  "GPU_CHUNK": "chunk_size",
+                  "GPU_CHUNK_SIZE": "chunk_size",
                   "FINE_TUNING": "fine_tuning",
                   "FINE_TUNING_TOP_K": "fine_tuning_top_k",
                   "FINE_TUNING_DIVERSITY": "fine_tuning_diversity"}

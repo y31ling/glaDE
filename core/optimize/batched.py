@@ -60,21 +60,55 @@ _CHUNK_ENV = "GLADE_GPU_CHUNK"
 _SCHRAMM = {"nfw", "king", "sers", "hern", "pow", "gnfw", "tnfw", "ein"}
 
 
-def _chunk_from_env(heavy: bool, fp32_fields: bool = False) -> int:
-    """Population chunk size: ``GLADE_GPU_CHUNK`` override (non-fatal on a
-    malformed value) or the 32/128 heavy-model heuristic — doubled when the
-    field phase runs fp32 (gpu_precision 48/32 halves the bytes per
-    candidate, so 64/256 keeps the same memory envelope and is measurably
-    faster: 6.4 -> 4.8 ms/cand on the 20-dim nfw_only benchmark)."""
+def resolve_chunk(cfg=None, heavy: bool = True,
+                  fp32_fields: bool = False) -> "tuple[int, str]":
+    """``(chunk, origin)`` — how many candidates go through one CUDA pass.
+
+    Precedence: the ``chunk_size`` .dat key (the only knob a WebUI-only user
+    can reach) › the ``GLADE_GPU_CHUNK`` environment override (non-fatal on a
+    malformed value) › the 32/128 heavy-model heuristic, doubled when the field
+    phase runs fp32 (gpu_precision 48/32 halves the bytes per candidate, so
+    64/256 keeps the same memory envelope and is measurably faster: 6.4 -> 4.8
+    ms/cand on the 20-dim nfw_only benchmark).
+
+    ``origin`` is 'chunk_size' / 'env' / 'auto'; an explicit origin is never
+    lowered up front — only an actual out-of-memory halves it.
+    """
+    ck = getattr(cfg, "algorithm", {}).get("chunk_size") if cfg is not None else None
+    if ck is not None:
+        try:
+            return max(1, int(ck)), "chunk_size"
+        except (TypeError, ValueError):
+            print(f"[warn] ignoring malformed chunk_size={ck!r} "
+                  f"(expected an integer)", flush=True)
     raw = os.environ.get(_CHUNK_ENV)
     if raw is not None:
         try:
-            return max(1, int(raw))
+            return max(1, int(raw)), "env"
         except ValueError:
             print(f"[warn] ignoring malformed {_CHUNK_ENV}={raw!r} "
                   f"(expected an integer)", flush=True)
     base = 32 if heavy else 128
-    return base * 2 if fp32_fields else base
+    return (base * 2 if fp32_fields else base), "auto"
+
+
+def _chunk_from_env(heavy: bool, fp32_fields: bool = False) -> int:
+    """Back-compatible shim: :func:`resolve_chunk` without a config."""
+    return resolve_chunk(None, heavy, fp32_fields)[0]
+
+
+# consecutive whole-population failures tolerated before a run is stopped: a
+# single bad generation can be a transient driver hiccup, but a run that cannot
+# score ANY candidate is not optimizing -- it silently early-stops on a flat
+# INVALID_LOSS landscape and reports a random point as the best fit.
+_MAX_FAIL_STREAK = 3
+
+
+def _is_oom(exc: BaseException) -> bool:
+    """A CUDA out-of-memory, however this torch version spells it."""
+    if type(exc).__name__ == "OutOfMemoryError":
+        return True
+    return isinstance(exc, RuntimeError) and "out of memory" in str(exc).lower()
 
 
 def _legacy_eligible(cfg: GladeConfig) -> bool:
@@ -288,13 +322,20 @@ class BatchedGPUObjective:
         dt_grid = torch.float32 if prec in (32, 48) else self.dtype
         dt_newton = torch.float32 if prec == 32 else self.dtype
 
-        chunk = _chunk_from_env(any(name in _SCHRAMM for name, _ in opt_lenses),
-                                fp32_fields=(dt_grid == torch.float32))
+        chunk, chunk_origin = resolve_chunk(
+            cfg, any(name in _SCHRAMM for name, _ in opt_lenses),
+            fp32_fields=(dt_grid == torch.float32))
         if prec != 64:
             desc = ("fp32 fields + fp64 Newton refine" if prec == 48
                     else "full fp32")
+            how = {"chunk_size": " (.dat chunk_size)", "env": f" ({_CHUNK_ENV})"}
             print(f"  [gpu] gpu_precision={prec}: {desc}"
-                  + (f", chunk={chunk}." if not legacy else "."), flush=True)
+                  + (f", chunk={chunk}{how.get(chunk_origin, '')}."
+                     if not legacy else "."), flush=True)
+        elif chunk_origin != "auto" and not legacy:
+            print(f"  [gpu] chunk={chunk}"
+                  f"{'  (.dat chunk_size)' if chunk_origin == 'chunk_size' else f'  ({_CHUNK_ENV})'}",
+                  flush=True)
 
         ctx = self._LensContext.build(
             self._Cosmology(omega=g(cos, "omega", 0.3), lam=g(cos, "lambda_cosmo", 0.7),
@@ -1051,7 +1092,7 @@ class BatchedGPUObjective:
     # -- objective -----------------------------------------------------------
     def __call__(self, params_arr):
         try:
-            return self._evaluate(params_arr)
+            out = self._evaluate(params_arr)
         except Exception as exc:  # noqa: BLE001 - never let DE die on a GPU hiccup
             # ...but say WHY once: with the generalized path a config/memory
             # problem (e.g. CUDA OOM on a huge grid) would otherwise surface
@@ -1064,9 +1105,22 @@ class BatchedGPUObjective:
                       f"out-of-memory, lower {_CHUNK_ENV} (default 32/128 at "
                       f"fp64, 64/256 with fp32 fields) or shrink the grid.",
                       flush=True)
+            self._fail_streak = getattr(self, "_fail_streak", 0) + 1
+            if self._fail_streak >= _MAX_FAIL_STREAK:
+                # Returning INVALID forever is indistinguishable from a run
+                # that is merely fitting badly: DE early-stops on the flat
+                # landscape and writes a random candidate out as "the result".
+                raise RuntimeError(
+                    f"the batched GPU objective failed on {self._fail_streak} "
+                    f"consecutive generations ({type(exc).__name__}: {exc}). "
+                    f"Every candidate scored INVALID_LOSS, so this run is not "
+                    f"optimizing; stopping instead of reporting a meaningless "
+                    f"best fit.") from exc
             arr = np.asarray(params_arr)
             popsize = arr.shape[1] if arr.ndim == 2 else 1
             return np.full(popsize, INVALID_LOSS)
+        self._fail_streak = 0
+        return out
 
     def _batch_tensors(self, arr):
         """Build (sx, sy, log_m) torch tensors of shape (popsize, K) from an
@@ -1113,12 +1167,40 @@ class BatchedGPUObjective:
         loss = np.empty(popsize)
 
         if not self._cache["legacy"]:
-            torch, chunk = self._torch, self._cache["chunk"]
-            for s in range(0, popsize, chunk):
+            torch = self._torch
+            s = 0
+            while s < popsize:
+                # re-read every pass: an OOM below halves it in place, and the
+                # smaller size must take effect from this slice onward
+                chunk = self._cache["chunk"]
                 sub = arr[:, s:s + chunk]
-                arr_t = torch.tensor(sub, dtype=self.dtype, device=self.device)
-                images = self._solve_general(arr_t)
-                self._losses_for_chunk(sub, images, s, loss, arr_t=arr_t)
+                try:
+                    arr_t = torch.tensor(sub, dtype=self.dtype, device=self.device)
+                    images = self._solve_general(arr_t)
+                    self._losses_for_chunk(sub, images, s, loss, arr_t=arr_t)
+                except Exception as exc:  # noqa: BLE001
+                    if not _is_oom(exc) or chunk <= 1:
+                        raise
+                    # The Schramm quadrature materializes a
+                    # (256, chunk, ny, nx) intermediate, so the memory envelope
+                    # is linear in the chunk; halving it is the one knob that
+                    # cannot change a single loss (chunking is pure batching).
+                    # Retry the SAME slice: _losses_for_chunk runs only after
+                    # _solve_general returns, and a partial write is covered by
+                    # the sub-slices that replace it.
+                    arr_t = images = None
+                    self._cache["chunk"] = new = max(1, chunk // 2)
+                    try:
+                        torch.cuda.empty_cache()
+                    except Exception:  # noqa: BLE001
+                        pass
+                    print(f"  [gpu] CUDA out of memory at chunk={chunk}; "
+                          f"retrying this population slice at {new} (losses "
+                          f"are unaffected -- the chunk size is pure "
+                          f"batching). Put 'chunk_size = {new}' in the .dat "
+                          f"to start here and skip the probing.", flush=True)
+                    continue
+                s += chunk
             self._note_generation(loss)
             return loss
 

@@ -49,9 +49,43 @@ class CMAESConfig:
     workers: int = 1
     vectorized: bool = False     # objective takes (ndim, N) (batched GPU)
 
+    # --- user termination on the incumbent (V0.8.1) ------------------------
+    # Both act on the GLOBAL best-so-far and end the WHOLE BIPOP search, not
+    # just the current restart: Hansen's own TolFun/TolX/Stagnation criteria
+    # already end a single run (and hand the budget to the next restart),
+    # which is not what "stop the job" means.
+    #
+    # stop_at_loss: stop as soon as the incumbent is at or below this loss.
+    # None = off; 0.0 is a legitimate target (a Loss block may even go
+    # negative), so the sentinel has to be None rather than 0.
+    stop_at_loss: Optional[float] = None
+    # early_stopping: DOESN'T WORK on a restart strategy -- use stop_at_loss.
+    #
+    # It is DE's test (`early_stop_patience` CONSECUTIVE generations whose
+    # improvement is within atol/tol, verbatim from core.optimize.de.run_de)
+    # applied to the incumbent, the incumbent being the monotone quantity here
+    # (CMA-ES is not elitist, so a per-generation best fluctuates where DE's
+    # population best cannot). The flaw is structural: after every BIPOP
+    # restart the incumbent is frozen BY CONSTRUCTION for hundreds to thousands
+    # of generations while a fresh random x0 catches up -- measured at 810+
+    # frozen generations on a 20-dim production fit, and a restart's whole
+    # budget can be 2000+. The counter therefore reads "no progress" precisely
+    # when BIPOP is doing its most valuable work, and no patience value fixes
+    # that: the criterion watches the wrong quantity. A restart-aware version
+    # would count restarts that end without improving the incumbent.
+    #
+    # Kept (off by default, never inherited from EARLY_STOPPING) because it is
+    # still correct for a search that never restarts -- CMAES_RESTARTS = 0, or
+    # a budget that only covers the first run.
+    early_stopping: bool = False
+    early_stop_patience: int = 30
+    atol: float = 1e-4           # absolute incumbent-improvement tolerance
+    tol: float = 1e-4            # relative incumbent-improvement tolerance
+
     @classmethod
     def from_cfg(cls, cfg: GladeConfig) -> "CMAESConfig":
         a = cfg.algorithm
+        sal = a.get("CMAES_STOP_AT_LOSS")
         return cls(
             maxevals=int(a.get("CMAES_MAXEVALS", 0)),
             seed=int(a.get("CMAES_SEED", a.get("DE_SEED", 42))),
@@ -61,6 +95,12 @@ class CMAESConfig:
             tolfun=float(a.get("CMAES_TOLFUN", 1e-10)),
             tolx=float(a.get("CMAES_TOLX", 1e-12)),
             workers=int(a.get("CMAES_WORKERS", a.get("DE_WORKERS", 1))),
+            stop_at_loss=(None if sal is None else float(sal)),
+            early_stopping=bool(a.get("CMAES_EARLY_STOPPING", False)),
+            early_stop_patience=int(a.get("CMAES_EARLY_STOP_PATIENCE",
+                                          a.get("EARLY_STOP_PATIENCE", 30))),
+            atol=float(a.get("CMAES_ATOL", a.get("DE_ATOL", 1e-4))),
+            tol=float(a.get("CMAES_TOL", a.get("DE_TOL", 1e-4))),
         )
 
 
@@ -73,6 +113,9 @@ class CMAESResult:
     history: list = field(default_factory=list)
     n_evals: int = 0
     restarts: int = 0
+    #: why the whole search ended -- "StopAtLoss(...)", "EarlyStopping(...)",
+    #: "MaxRestarts" or "Budget". Printed by the run log.
+    stop_reason: str = ""
 
 
 class _SingleRun:
@@ -230,6 +273,11 @@ def run_cmaes(objective, bounds, cfg: CMAESConfig,
     best_x = None
     best_f = float("inf")
     converged = False
+    # user termination on the incumbent; both span restarts (see CMAESConfig)
+    stop_reason = ""
+    outer_reason = "Budget"
+    previous = float("inf")   # incumbent at the end of the previous generation
+    stall = 0                 # consecutive within-tolerance generations
 
     def to_real(Xn: np.ndarray) -> np.ndarray:
         return lb + Xn * span
@@ -259,6 +307,7 @@ def run_cmaes(objective, bounds, cfg: CMAESConfig,
             else:
                 regime = "large"
                 if n_large_done + 1 > cfg.max_restarts:
+                    outer_reason = "MaxRestarts"
                     break
                 lam = lam_def * (2 ** (n_large_done + 1))
                 s0 = cfg.sigma0
@@ -266,8 +315,19 @@ def run_cmaes(objective, bounds, cfg: CMAESConfig,
                 cap = budget
             run_budget = min(cap, budget - evalf.n_evals)
             if run_budget < lam:
+                outer_reason = "Budget"
                 break
 
+            if irun:
+                # Without this line a restart is invisible: the per-iteration
+                # log prints the GLOBAL incumbent, which a run starting from a
+                # fresh random x0 cannot move for hundreds of generations. That
+                # reads exactly like a hung optimizer.
+                print(f"  [cmaes] restart {irun} ({regime}): lambda {lam}, "
+                      f"sigma0 {s0:.3g}, fresh random start, budget "
+                      f"{run_budget:,} evals ({run_budget // lam} generations). "
+                      f"The incumbent {best_f:.4f} is KEPT -- best_loss below "
+                      f"stays frozen until this run beats it.", flush=True)
             run = _SingleRun(n, lam, s0, x0, rng, cfg.tolfun, tolx_abs)
             used0 = evalf.n_evals
             while (run.stop_reason is None
@@ -299,6 +359,35 @@ def run_cmaes(objective, bounds, cfg: CMAESConfig,
                 if on_iteration is not None:
                     on_iteration(it_global, to_real(Xc), best_f,
                                  np.asarray(f_raw, dtype=float))
+
+                # --- user termination on the incumbent -------------------
+                # After the emit, so the generation that triggers the stop is
+                # still recorded and drawn.
+                if cfg.stop_at_loss is not None and best_f <= cfg.stop_at_loss:
+                    converged = True
+                    stop_reason = (f"StopAtLoss (best {best_f:.6g} <= "
+                                   f"CMAES_STOP_AT_LOSS {cfg.stop_at_loss:g})")
+                    break
+                if cfg.early_stopping:
+                    # identical test to run_de(): abs OR rel, and a non-finite
+                    # `previous` (the first generation) can never be within it
+                    abs_change = abs(best_f - previous)
+                    if abs(previous) > 1e-10 and math.isfinite(previous):
+                        rel_change = abs_change / abs(previous)
+                    else:
+                        rel_change = float("inf")
+                    if (abs_change < cfg.atol) or (rel_change < cfg.tol):
+                        stall += 1
+                        if stall >= cfg.early_stop_patience:
+                            converged = True
+                            stop_reason = (
+                                f"EarlyStopping ({stall} consecutive "
+                                f"generations without progress > atol "
+                                f"{cfg.atol:g} / rtol {cfg.tol:g})")
+                            break
+                    else:
+                        stall = 0
+                previous = best_f
             used = evalf.n_evals - used0
             if regime == "small":
                 budget_small += used
@@ -307,10 +396,13 @@ def run_cmaes(objective, bounds, cfg: CMAESConfig,
             if run.stop_reason in ("TolFun", "TolX"):
                 converged = True
             irun += 1
+            if stop_reason:      # a user criterion ends the whole search
+                break
         total_evals = evalf.n_evals
 
     if best_x is None:
         best_x = to_real(np.full(n, 0.5))
     return CMAESResult(x=np.asarray(best_x, dtype=float), fun=best_f,
                        nit=it_global, converged=converged, history=history,
-                       n_evals=total_evals, restarts=irun - 1)
+                       n_evals=total_evals, restarts=irun - 1,
+                       stop_reason=stop_reason or outer_reason)

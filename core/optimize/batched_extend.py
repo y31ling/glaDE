@@ -36,7 +36,7 @@ import numpy as np
 from ..format import schema
 from ..format.config import GladeConfig
 from ..format.values import Bounds, Fixed, SharedBounds
-from .batched import _CHUNK_ENV, _SCHRAMM, _chunk_from_env
+from .batched import _CHUNK_ENV, _SCHRAMM, resolve_chunk
 from .extend import INVALID_LOSS, PENALTY_FLOOR, ExtendSpec
 from .loss import ExtendLossConfig
 from .problem import OptProblem
@@ -228,13 +228,17 @@ class BatchedExtendGPUObjective:
         ctx_pts = [self._LensContext.build(cosmo, zl=zl, zs=po.zs)
                    for po in point_obs]
 
-        # GLADE_GPU_CHUNK override (32/128 heavy-model heuristic otherwise). Reuse
-        # batched._chunk_from_env so a malformed value (e.g. 'auto') is warned and
-        # ignored instead of raising int() -> which, swallowed by __call__'s
-        # except, would peg the whole population at 1e15 every generation. The
-        # extend field phase is fp64, so fp32_fields stays False.
+        # .dat chunk_size > GLADE_GPU_CHUNK > the 32/128 heavy-model heuristic.
+        # Reuse batched.resolve_chunk so a malformed value (e.g. 'auto') is
+        # warned and ignored instead of raising int() -> which, swallowed by
+        # __call__'s except, would peg the whole population at 1e15 every
+        # generation. The extend field phase is fp64, so fp32_fields stays False.
         heavy = any(name in _SCHRAMM for name, _ in lens_specs)
-        chunk = _chunk_from_env(heavy)
+        chunk, chunk_origin = resolve_chunk(self.problem.cfg, heavy)
+        if chunk_origin != "auto":
+            print(f"  [gpu] chunk={chunk}"
+                  f"{'  (.dat chunk_size)' if chunk_origin == 'chunk_size' else f'  ({_CHUNK_ENV})'}",
+                  flush=True)
 
         self._static = dict(
             cosmo=cosmo, h_ref=h_ref, zl=zl,
@@ -868,18 +872,39 @@ class BatchedExtendGPUObjective:
         return loss
 
     def __call__(self, params_arr) -> np.ndarray:
+        from .batched import _is_oom  # noqa: PLC0415 — shared OOM predicate
         arr = np.asarray(params_arr, dtype=float)
         if arr.ndim == 1:
             arr = arr[:, None]
         popsize = arr.shape[1]
         try:
             self._ensure()
-            chunk = self._static["chunk"]
             loss = np.empty(popsize)
-            for s in range(0, popsize, chunk):
+            s = 0
+            while s < popsize:
+                # re-read every pass: an OOM below halves it in place (same
+                # rule as the point path -- chunking is pure batching, so a
+                # smaller chunk cannot change a single loss)
+                chunk = self._static["chunk"]
                 sub = arr[:, s:s + chunk]
-                comp, missing = self._evaluate_components(sub)
-                loss[s:s + sub.shape[1]] = self._combine(comp, missing, sub)
+                try:
+                    comp, missing = self._evaluate_components(sub)
+                    loss[s:s + sub.shape[1]] = self._combine(comp, missing, sub)
+                except Exception as exc:  # noqa: BLE001
+                    if not _is_oom(exc) or chunk <= 1:
+                        raise
+                    comp = missing = None
+                    self._static["chunk"] = new = max(1, chunk // 2)
+                    try:
+                        self._torch.cuda.empty_cache()
+                    except Exception:  # noqa: BLE001
+                        pass
+                    print(f"  [gpu] CUDA out of memory at chunk={chunk}; "
+                          f"retrying this population slice at {new} (losses "
+                          f"are unaffected). Put 'chunk_size = {new}' in the "
+                          f".dat to start here.", flush=True)
+                    continue
+                s += chunk
             return loss
         except Exception as exc:  # noqa: BLE001 - never let DE die on a GPU hiccup
             # ...but say WHY once. A config/memory problem (CUDA OOM on a large

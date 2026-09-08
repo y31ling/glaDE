@@ -357,6 +357,19 @@ def validate(cfg: GladeConfig, backend: Optional[str] = None) -> list[Issue]:
             f"gpu_precision = {gp!r}: expected 64 (fp64), 48 (mixed: fp32 "
             f"fields + fp64 Newton refine) or 32 (fp32)"))
 
+    ck = cfg.algorithm.get("chunk_size")
+    if ck is not None and not (isinstance(ck, (int, float)) and math.isfinite(ck)
+                               and ck >= 1 and float(ck) == int(ck)):
+        issues.append(Issue(
+            ERROR, "bad_chunk_size",
+            f"chunk_size = {ck!r}: expected a positive integer (candidates per "
+            f"CUDA pass on the batched GPU path). Omit it for automatic."))
+    elif ck is not None and backend != "gpu":
+        issues.append(Issue(
+            WARNING, "chunk_size_unused",
+            "chunk_size only affects the batched GPU path; this run is not on "
+            "the GPU backend"))
+
     opt = cfg.algorithm.get("OPTIMIZER")
     if opt is not None:
         from ..optimize.runner import normalize_algorithm
@@ -372,6 +385,57 @@ def validate(cfg: GladeConfig, backend: Optional[str] = None) -> list[Issue]:
                     ERROR, "bad_optimizer",
                     f"OPTIMIZER = {opt!r} is point-source only; "
                     f"extended-source (FITS) runs use DE"))
+
+    # BIPOP-CMA-ES user termination (V0.8.1). A {lo, hi} or a string here
+    # would raise a bare TypeError inside CMAESConfig.from_cfg, and a
+    # patience < 1 would fire on the first stalled generation.
+    sal = cfg.algorithm.get("CMAES_STOP_AT_LOSS")
+    if sal is not None and (not isinstance(sal, (int, float))
+                            or isinstance(sal, bool)
+                            or not math.isfinite(float(sal))):
+        issues.append(Issue(
+            ERROR, "bad_cmaes_stop_at_loss",
+            f"CMAES_STOP_AT_LOSS = {sal!r}: expected a finite number (the "
+            f"BIPOP-CMA-ES search ends as soon as the best loss is at or "
+            f"below it). Omit the key to disable it."))
+    ces = cfg.algorithm.get("CMAES_EARLY_STOPPING")
+    if ces is not None and not isinstance(ces, bool) and ces not in (0, 1):
+        issues.append(Issue(
+            ERROR, "bad_cmaes_early_stopping",
+            f"CMAES_EARLY_STOPPING = {ces!r}: expected True/False. It is NOT "
+            f"inherited from EARLY_STOPPING (a DE-sized patience would end a "
+            f"BIPOP small restart while it is still exploring)."))
+    cep = cfg.algorithm.get("CMAES_EARLY_STOP_PATIENCE")
+    if cep is not None and (not isinstance(cep, (int, float))
+                            or isinstance(cep, bool)
+                            or not math.isfinite(float(cep))
+                            or float(cep) != int(cep) or int(cep) < 1):
+        issues.append(Issue(
+            ERROR, "bad_cmaes_early_stop_patience",
+            f"CMAES_EARLY_STOP_PATIENCE = {cep!r}: expected an integer >= 1 "
+            f"(consecutive generations without progress). It counts ACROSS "
+            f"BIPOP restarts, so it wants a larger value than DE's."))
+    for key in ("CMAES_ATOL", "CMAES_TOL"):
+        v = cfg.algorithm.get(key)
+        if v is not None and (not isinstance(v, (int, float))
+                              or isinstance(v, bool)
+                              or not math.isfinite(float(v)) or float(v) < 0.0):
+            issues.append(Issue(
+                ERROR, f"bad_{key.lower()}",
+                f"{key} = {v!r}: expected a finite number >= 0 (the "
+                f"absolute / relative incumbent-improvement tolerance of the "
+                f"CMAES_EARLY_STOPPING counter; defaults to DE_ATOL/DE_TOL)"))
+    if ces:
+        issues.append(Issue(
+            WARNING, "cmaes_early_stop_spans_restarts",
+            "CMAES_EARLY_STOPPING doesn't work under BIPOP — use "
+            "CMAES_STOP_AT_LOSS instead. The patience counter watches the "
+            "best-so-far, which every restart freezes by construction for "
+            "hundreds of generations while a fresh random start catches up "
+            "(measured 810+ on a 20-dim fit), so it fires on a perfectly "
+            "healthy restart and no patience value fixes it. Only safe on a "
+            "search that never restarts (CMAES_RESTARTS = 0, or a budget that "
+            "covers just the first run)."))
 
     # mag_trend_coef: a NEGATIVE coefficient would invert the hinge and
     # actively reward over-predicted magnifications — reject it loudly.

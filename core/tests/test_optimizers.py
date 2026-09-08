@@ -101,6 +101,140 @@ def test_bounds_respected():
     assert abs(r.fun - 4.0) < 1e-6
 
 
+def test_cmaes_stop_at_loss():
+    """CMAES_STOP_AT_LOSS ends the WHOLE search the generation the incumbent
+    reaches the target -- and the reported best really is at or below it."""
+    full = run_cmaes(_sphere, _BOUNDS10, CMAESConfig(maxevals=20000, seed=7),
+                     record_population=False)
+    assert full.stop_reason == "Budget"
+    for target in (1.0, 1e-3, 1e-8):
+        r = run_cmaes(_sphere, _BOUNDS10,
+                      CMAESConfig(maxevals=20000, seed=7, stop_at_loss=target),
+                      record_population=False)
+        assert r.fun <= target, (target, r.fun)
+        assert r.converged
+        assert r.stop_reason.startswith("StopAtLoss"), r.stop_reason
+        # it stopped EARLY, not merely at the end of the budget
+        assert r.n_evals < full.n_evals, (r.n_evals, full.n_evals)
+        assert r.nit == len(r.history)          # the last generation is kept
+    # a target the run cannot reach must not change anything
+    r = run_cmaes(_sphere, _BOUNDS10,
+                  CMAESConfig(maxevals=20000, seed=7, stop_at_loss=-1.0),
+                  record_population=False)
+    assert r.stop_reason == "Budget"
+    assert r.fun == full.fun and r.nit == full.nit
+
+
+def test_cmaes_early_stopping_patience():
+    """DE-style counter: `patience` consecutive generations whose incumbent
+    improvement is within atol/tol. More patience => it runs longer."""
+    lengths = {}
+    for patience in (5, 20, 60):
+        r = run_cmaes(_sphere, _BOUNDS10,
+                      CMAESConfig(maxevals=20000, seed=7, early_stopping=True,
+                                  early_stop_patience=patience,
+                                  atol=1e-4, tol=1e-4),
+                      record_population=False)
+        assert r.converged
+        assert r.stop_reason.startswith("EarlyStopping"), r.stop_reason
+        assert str(patience) in r.stop_reason
+        lengths[patience] = r.nit
+    assert lengths[5] < lengths[20] < lengths[60], lengths
+    # off by default: the same config without the flag runs the full budget
+    off = run_cmaes(_sphere, _BOUNDS10,
+                    CMAESConfig(maxevals=20000, seed=7,
+                                early_stop_patience=5, atol=1e-4, tol=1e-4),
+                    record_population=False)
+    assert off.stop_reason == "Budget"
+    assert off.nit > lengths[60]
+
+
+def test_cmaes_early_stopping_counts_the_incumbent_across_restarts():
+    """The counter must track the GLOBAL best (monotone), not the noisy
+    per-generation best: on a flat objective every generation is a stall, so
+    the search ends after exactly `patience` generations, restarts and all."""
+    r = run_cmaes(lambda x: 1.0e15, _BOUNDS10,
+                  CMAESConfig(maxevals=20000, seed=7, early_stopping=True,
+                              early_stop_patience=9, atol=1e-4, tol=1e-4),
+                  record_population=False)
+    # generation 1 sets the incumbent from +inf (never "within tolerance"),
+    # then 9 stalled generations trip it
+    assert r.nit == 10, r.nit
+    assert r.stop_reason.startswith("EarlyStopping"), r.stop_reason
+
+
+def test_cmaes_termination_keys_read_from_the_dat():
+    cfg = _cfg("OPTIMIZER = 'BIPOP-CMA-ES'\n"
+               "CMAES_STOP_AT_LOSS = 0.25\n"
+               "CMAES_EARLY_STOPPING = True\n"
+               "CMAES_EARLY_STOP_PATIENCE = 77\n"
+               "CMAES_ATOL = 1e-3\n"
+               "CMAES_TOL = 1e-2\n")
+    c = CMAESConfig.from_cfg(cfg)
+    assert c.stop_at_loss == 0.25
+    assert c.early_stopping is True
+    assert c.early_stop_patience == 77
+    assert c.atol == 1e-3 and c.tol == 1e-2
+    # unset => off, and the patience/tolerances fall back to the DE keys
+    d = CMAESConfig.from_cfg(_cfg("OPTIMIZER = 'BIPOP-CMA-ES'\n"
+                                  "EARLY_STOP_PATIENCE = 44\n"
+                                  "DE_ATOL = 0.5\nDE_TOL = 0.25\n"))
+    assert d.stop_at_loss is None
+    assert d.early_stopping is False      # NOT inherited from EARLY_STOPPING
+    assert d.early_stop_patience == 44
+    assert d.atol == 0.5 and d.tol == 0.25
+    # EARLY_STOPPING = True alone must not switch it on
+    e = CMAESConfig.from_cfg(_cfg("OPTIMIZER = 'BIPOP-CMA-ES'\n"
+                                  "EARLY_STOPPING = True\n"))
+    assert e.early_stopping is False
+
+
+def test_cmaes_stop_at_loss_through_optimize():
+    cfg = _cfg("OPTIMIZER = 'BIPOP-CMA-ES'\nCMAES_MAXEVALS = 6000\n"
+               "CMAES_STOP_AT_LOSS = 1.0\n")
+    res = optimize(cfg, backend=_backend(cfg), record_population=False)
+    assert res.loss <= 1.0, res.loss
+    assert res.de.stop_reason.startswith("StopAtLoss"), res.de.stop_reason
+    # and it really did cut the search short
+    full = optimize(_cfg("OPTIMIZER = 'BIPOP-CMA-ES'\nCMAES_MAXEVALS = 6000\n"),
+                    backend=_backend(cfg), record_population=False)
+    assert res.de.n_evals < full.de.n_evals
+
+
+def test_cmaes_termination_keys_validate():
+    bad = {
+        "CMAES_STOP_AT_LOSS = {1, 2}\n": "bad_cmaes_stop_at_loss",
+        "CMAES_STOP_AT_LOSS = 'low'\n": "bad_cmaes_stop_at_loss",
+        "CMAES_EARLY_STOPPING = 2\n": "bad_cmaes_early_stopping",
+        "CMAES_EARLY_STOP_PATIENCE = 0\n": "bad_cmaes_early_stop_patience",
+        "CMAES_EARLY_STOP_PATIENCE = 2.5\n": "bad_cmaes_early_stop_patience",
+        "CMAES_ATOL = -1\n": "bad_cmaes_atol",
+        "CMAES_TOL = -1e-9\n": "bad_cmaes_tol",
+    }
+    for extra, code in bad.items():
+        _cfg2, issues = lint_text(TEST_CFG + "OPTIMIZER = 'BIPOP-CMA-ES'\n" + extra,
+                                  backend="cpu", with_defaults=True)
+        assert any(i.code == code for i in issues), (extra, [str(i) for i in issues])
+    # the good values pass clean
+    _cfg("OPTIMIZER = 'BIPOP-CMA-ES'\nCMAES_STOP_AT_LOSS = 0\n"
+         "CMAES_EARLY_STOPPING = False\nCMAES_EARLY_STOP_PATIENCE = 1\n"
+         "CMAES_ATOL = 0\nCMAES_TOL = 0\n")
+    # switching it on ALWAYS warns: it doesn't work under BIPOP restarts
+    for extra in ("CMAES_EARLY_STOPPING = True\n",
+                  "CMAES_EARLY_STOPPING = True\nCMAES_RESTARTS = 0\n",
+                  "CMAES_EARLY_STOPPING = True\nCMAES_STOP_AT_LOSS = 1.0\n"):
+        _c, issues = lint_text(TEST_CFG + "OPTIMIZER = 'BIPOP-CMA-ES'\n" + extra,
+                               backend="cpu", with_defaults=True)
+        w = [i for i in issues if i.code == "cmaes_early_stop_spans_restarts"]
+        assert w, (extra, [str(i) for i in issues])
+        assert "CMAES_STOP_AT_LOSS" in w[0].message
+    # ... and stays silent when it is off
+    _c, issues = lint_text(TEST_CFG + "OPTIMIZER = 'BIPOP-CMA-ES'\n"
+                           "CMAES_STOP_AT_LOSS = 1.0\n",
+                           backend="cpu", with_defaults=True)
+    assert not any(i.code == "cmaes_early_stop_spans_restarts" for i in issues)
+
+
 def test_jso_np_init_formula():
     # NP_init = round(25 ln(D) sqrt(D)) — natural log (D=10 -> 182)
     assert int(round(25.0 * math.log(10) * math.sqrt(10))) == 182

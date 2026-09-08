@@ -65,13 +65,16 @@ Multiple assignments to the **same name within one file** is an error.
   `DE_SEED`, `DE_POLISH`, `DE_WORKERS`, `EARLY_STOPPING`, `EARLY_STOP_PATIENCE`,
   `CMAES_MAXEVALS`, `CMAES_SEED`, `CMAES_SIGMA0`, `CMAES_POPSIZE`,
   `CMAES_RESTARTS`, `CMAES_TOLFUN`, `CMAES_TOLX`, `CMAES_WORKERS`,
+  `CMAES_STOP_AT_LOSS`, `CMAES_EARLY_STOPPING`, `CMAES_EARLY_STOP_PATIENCE`,
+  `CMAES_ATOL`, `CMAES_TOL`,
   `JSO_MAXEVALS`, `JSO_SEED`, `JSO_NP_INIT`, `JSO_NP_MIN`, `JSO_H`,
   `JSO_ARC_RATE`, `JSO_PBEST_MAX`, `JSO_WORKERS`,
   `Loss`, `Loss_1`, `Loss_2`, `Loss_3` (V0.8 fenced cost-function blocks,
   see "Cost function"), the legacy `LOSS_COEF_A`, `LOSS_COEF_B`,
   `LOSS_PENALTY_PL`, `CONSTRAINT_SIGMA`,
   `Draw_Graph`, `draw_interval`, `COMPARE_GRAPH`, `SHOW_2SIGMA`,
-  `OUTPUT_PREFIX`, `MCMC_*`, `gpu_precision`, `abs_mag`, `mag_trend_coef`,
+  `OUTPUT_PREFIX`, `MCMC_*`, `gpu_precision`, `chunk_size`, `abs_mag`,
+  `mag_trend_coef`,
   `fine_tuning`, `fine_tuning_top_k`, `fine_tuning_diversity`,
   `center_image_ignore`, `ignore_center_mag`, `ignore_global_mag`
   (V0.7.3 selection rule: the image nearest the macro-lens centre is dropped
@@ -97,6 +100,57 @@ Multiple assignments to the **same name within one file** is an error.
   every backend: multi-process glafic on `cpu`/`glafic` (workers via
   `CMAES_WORKERS`/`JSO_WORKERS`, defaulting to `DE_WORKERS`), the batched
   Rhongomyniad objective on `gpu`. Extended-source (FITS) runs are DE-only.
+* **BIPOP-CMA-ES termination on the incumbent (V0.8.1).** `CMAES_TOLFUN` /
+  `CMAES_TOLX` are Hansen's per-run criteria: they end the *current* restart
+  and hand the remaining budget to the next one. Two keys end the *whole*
+  search instead, both checked once per generation after the history/callback
+  emit (so the deciding generation is still recorded and drawn), both acting on
+  the global best-so-far, and both spanning restarts:
+  * `CMAES_STOP_AT_LOSS` — stop as soon as the incumbent is **<=** this value.
+    Absent = off; there is no `0 = disabled` convention because 0 (and, under a
+    `Loss` block, a negative value) is a legitimate target.
+  * `CMAES_EARLY_STOPPING` (default **False**) with
+    `CMAES_EARLY_STOP_PATIENCE` / `CMAES_ATOL` / `CMAES_TOL` — stop after
+    `patience` CONSECUTIVE generations in which the incumbent improved by less
+    than `atol` (absolute) *or* `tol` (relative). This is literally the test in
+    `core.optimize.de.run_de`, applied to the incumbent because that is the
+    monotone quantity here: CMA-ES is not elitist, so its per-generation best
+    fluctuates where DE's population best cannot.
+
+    **It doesn't work under BIPOP — use `CMAES_STOP_AT_LOSS` instead.** After
+    every restart the incumbent is frozen *by construction* for hundreds to
+    thousands of generations while a fresh random `x0` catches up (measured
+    810+ frozen generations on a 20-dim production fit whose restart budget was
+    2232 generations), so the counter reports "no progress" exactly when the
+    restart strategy is doing its most valuable work. No patience value fixes
+    this: the criterion watches the wrong quantity — a correct one would count
+    whole restarts that end without improving the incumbent. Switching it on
+    always raises the `cmaes_early_stop_spans_restarts` warning. It remains
+    correct for a search that never restarts (`CMAES_RESTARTS = 0`, or a budget
+    covering only the first run), which is why it is kept rather than removed.
+
+  The patience and the two tolerances fall back to `EARLY_STOP_PATIENCE`,
+  `DE_ATOL` and `DE_TOL` (the pattern `CMAES_SEED` → `DE_SEED` and
+  `CMAES_WORKERS` → `DE_WORKERS` already use). The *switch* deliberately does
+  NOT fall back to `EARLY_STOPPING`: shipped `.dat` files already pair
+  `EARLY_STOPPING = True` / `EARLY_STOP_PATIENCE = 40..50` with
+  `OPTIMIZER = 'BIPOP-CMA-ES'`. With both keys absent the search is
+  bit-identical to pre-V0.8.1 (verified over sphere / Rosenbrock / Rastrigin at
+  three seeds each).
+
+  Every restart also prints a `[cmaes] restart N (large|small): lambda ...`
+  line naming the kept incumbent, because the per-iteration log shows the
+  global best and a restart therefore looks like a hung optimizer.
+
+  `CMAESResult.stop_reason` reports which criterion ended the search
+  (`StopAtLoss(...)`, `EarlyStopping(...)`, `MaxRestarts`, `Budget`); the run
+  log prints it as `stopped :` and `status.json` carries it as `stop_reason`.
+
+  Under `fine_tuning` both keys are inherited by EVERY round, the way
+  `CMAES_MAXEVALS` already is — they are not stripped per round. Mind the loss
+  SCALE when combining `CMAES_STOP_AT_LOSS` with per-round `Loss_1..Loss_3`
+  blocks: a threshold tuned on the round-3 cost function may be unreachable, or
+  already satisfied at generation 1, under a differently-scaled `Loss_1`.
 * `fine_tuning` (default absent = off) runs the staged
   macro → substructure → joint-polish pipeline instead of one global search:
 
@@ -227,6 +281,23 @@ Multiple assignments to the **same name within one file** is an error.
   (fp64 there runs at 1/64 rate). Other values are a validation error; the
   key has no effect on the CPU/glafic backends, the per-candidate GPU
   fallback, or the extended-source (FITS) batched path (fp64 for now).
+* `chunk_size` (a positive integer; omit for automatic) is how many candidates
+  the batched GPU path pushes through one CUDA pass. It is **pure batching**:
+  the losses are bit-identical for any value, so it only trades memory against
+  kernel-launch count. The envelope is set by the Schramm quadrature's
+  `(256, chunk, ny, nx)` fp32 intermediate, where `nx = ceil((xmax-xmin) /
+  (pix_poi / 2**(maxlev-1))) + 1` — so a wide field at a fine `maxlev` needs a
+  small chunk (a 2" field at 6.25 mas is `nx = 321`, and the default chunk 64
+  asks for 6.29 GiB in one allocation). Left out, GLADE starts from the
+  32/128 heavy-model heuristic (doubled when `gpu_precision` is 48/32) and
+  **halves it on every CUDA out-of-memory**, retrying the same population
+  slice until it fits; the reduced value then holds for the rest of the run.
+  Setting the key skips that probing. Precedence: `chunk_size` › the
+  `GLADE_GPU_CHUNK` environment variable › the heuristic. Three or more
+  consecutive generations in which the objective throws for the *whole*
+  population abort the run — a flat `INVALID_LOSS` landscape is not an
+  optimization, and DE would otherwise early-stop on it and report a random
+  candidate as the best fit.
 * `MCMC_MOVES` (default `'stretch'`, V0.8) picks the ensemble proposal:
   `'stretch'` (`''` / `'default'` / `'none'` are synonyms) is emcee's
   StretchMove, exactly as before; `'de'` is a mixture

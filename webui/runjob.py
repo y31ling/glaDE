@@ -73,7 +73,56 @@ def _make_frame_cb(args, cfg, problem, obs_xy, suptitle_fmt):
     return frame, interval
 
 
+def _write_status_file(out_dir: str, **extra) -> None:
+    """Merge *extra* into ``<out_dir>/status.json`` (created if absent).
+
+    Used by the top-level guard, which runs after the closure in :func:`_main`
+    is out of scope — and possibly before it ever existed.
+    """
+    path = os.path.join(out_dir, "status.json")
+    status = {}
+    try:
+        with open(path, encoding="utf-8") as fh:
+            status = json.load(fh)
+    except Exception:                                       # noqa: BLE001
+        status = {}
+    status.update(extra)
+    os.makedirs(out_dir, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(status, fh, indent=2)
+
+
 def main(argv=None) -> int:
+    """Run one job, turning any uncaught failure into a real error status.
+
+    Without this the process dies on a traceback and ``status.json`` is left at
+    ``state: running`` forever, so the WebUI shows a job that never finishes —
+    the same screen a genuinely long fit gives.
+    """
+    try:
+        return _main(argv)
+    except SystemExit:
+        raise
+    except BaseException as exc:                            # noqa: BLE001
+        import traceback
+        traceback.print_exc()
+        msg = f"{type(exc).__name__}: {exc}"
+        print(f"\n[failed] {msg}", flush=True)
+        out = None
+        for i, a in enumerate(argv or sys.argv):
+            if a == "--out" and i + 1 < len(argv or sys.argv):
+                out = (argv or sys.argv)[i + 1]
+            elif a.startswith("--out="):
+                out = a.split("=", 1)[1]
+        if out:
+            try:
+                _write_status_file(out, state="error", errors=[msg])
+            except Exception:                               # noqa: BLE001
+                pass
+        return 1
+
+
+def _main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="GLADE run worker")
     ap.add_argument("--backend", required=True, choices=["cpu", "gpu", "glafic"])
     ap.add_argument("--files", nargs="+", required=True)
@@ -212,6 +261,7 @@ def main(argv=None) -> int:
             best_x = de_result.x
         write_status(loss=de_result.loss, iterations=de_result.de.nit,
                      algorithm=de_result.algorithm,
+                     stop_reason=getattr(de_result.de, "stop_reason", ""),
                      fitted={k: float(v) for k, v in de_result.fitted.items()})
         # pin the glade_output deliverable (pure Python) before the glafic figure
         # / verification, which can abort the C binding on pathological models.
@@ -633,6 +683,11 @@ def _run_de(args, cfg, obs, problem, loss_cfg):
                       record_population=False, algorithm=args.optimizer)
     _hr(f"{result.algorithm} result")
     print(f"  best loss  : {result.loss:.4f}   iterations: {result.de.nit}", flush=True)
+    # BIPOP-CMA-ES reports why the whole search ended (its own per-restart
+    # TolFun/TolX are invisible here); DE has no such field.
+    reason = getattr(result.de, "stop_reason", "")
+    if reason:
+        print(f"  stopped    : {reason}", flush=True)
     for k, v in result.fitted.items():
         print(f"    {k:18s} = {float(v):.6g}", flush=True)
     with open(os.path.join(args.out, "best_params.txt"), "w", encoding="utf-8") as fh:
