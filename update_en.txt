@@ -1,789 +1,195 @@
-V0.8.0-Crave - explicit cost function (###### Loss blocks) + resumable MCMC
-               and sampler upgrades
+V0.8.1
 
-- New .dat syntax: a ###### fenced code block. A fence is a whole line of six
-  or more '#' (surrounding whitespace allowed); the body is real Python and
-  must assign exactly one of Loss (or Loss_1 / Loss_2 / Loss_3 for a
-  fine_tuning round). The body never sees the .dat grammar (a '#' inside it is
-  a Python comment) and the rest of the file keeps its line numbers, so
-  diagnostics still point at the physical line.
-- The block runs once per candidate in a small namespace: the built-in
-  variables plus np, math, INVALID and a short builtins whitelist; import and
-  dunder names are rejected at parse time. Loss = INVALID rejects the
-  candidate deliberately; a raised exception rejects it (loss = 1e15) with one
-  printed warning, and a non-finite result rejects it silently.
-- Point-source building blocks: chi2_pos, chi2_mag, penalty, mag_trend(_raw),
-  LOSS_COEF_A/B, LOSS_PENALTY_PL, mag_trend_coef, abs_mag, n_img, n_pred,
-  n_missing, missing_img_penalty, the per-image arrays
-  obs_*/pred_*/delta_*/chi2_*_img/matched, and the per-image scalars
-  obs_img{k}_*, pred_img{k}_*, delta_img{k}, chi2_pos_img{k}. An
-  extended-source (FITS) file gets glafic's c2calc components instead - pos,
-  flux, td, prior_pt, pixel, prior_ext, prior_lens, penalty - plus the W_*
-  weights. Image selection, the image-count check and the
-  n_missing * missing_img_penalty term all stay OUTSIDE the block: the block
-  only decides how a matched candidate is scored.
-- A block can also read **the file's own model parameters**:
-  `<component>_<param>` (e.g. `anfw1_c`, `sie1_sigma`), `<component>_z`, plus
-  `source_x` / `source_y` / `hubble` — the candidate's current values, so a
-  prior or a penalty on the model itself can be written straight into the loss.
-  Component names are sanitised to identifiers and duplicates get `_2`, `_3`;
-  a built-in name wins a collision; a misspelled name is a `bad_loss` error at
-  validation time. These names are excluded from LossConfig's repr, so they do
-  not affect the MCMC checkpoint fingerprint.
-- Precedence: a Loss block in the file > explicitly written legacy keys
-  (LOSS_COEF_A/B, LOSS_PENALTY_PL, and W_* in extend mode - still supported,
-  now with a deprecation warning) > the workspace registry's active preset >
-  the built-in 'legacy' preset. Every fallback is bit-identical to V0.7: a
-  block whose AST is the historical formula is recognised and routed to the
-  native numpy path, so no Python runs per candidate.
-- Preset registry InputFiles/.cost_functions.json, looked up next to the .dat
-  exactly like a UnitSetting profile. Ships legacy / simple / hinge (point)
-  and legacy_ext / simple_ext (extend), with legacy / legacy_ext active - a
-  fresh workspace scores exactly as before.
-- WebUI: the editor toolbar's "Unit setting" icon becomes a Settings dialog
-  with a page list (Unit Setting / Cost Function) that is drag-resizable and
-  remembers its geometry. The Cost Function page has a read-only variable
-  reference, a code editor with completion and inline error markers, a preset
-  sidebar, an "Apply as" selector (Loss / Loss_1..3) and a Validate button
-  that dry-runs the formula; Save stores and activates the preset AND splices
-  the fenced block into the open .dat tab (undo history preserved). Backend:
-  GET /api/costfn plus POST validate / save / delete / restore / activate.
-- Library API: glade.set_loss / get_loss / clear_loss / check_loss /
-  loss_presets / loss_variables / loss_header / loss_text / insert_loss /
-  LossEvalError, plus a lazy glade.costfn. A loss may be an expression string,
-  block source, or a plain def function whose parameter names are built-in
-  variables (a parameter with a default becomes a constant). Only the SOURCE
-  travels, so a Python cost function survives the DE and emcee worker pools;
-  lambdas and REPL-defined functions are rejected with advice.
-- One cost function on every rail: CPU DE / BIPOP-CMA-ES / jSO, batched GPU,
-  the micro-image audit, MCMC, calcimage, glafic verification and the report
-  triptych. glade_output_*.dat re-emits the block verbatim (including one
-  injected from a preset), and every run prints one
-  "[loss] cost function: <origin>" line.
-- Blocks are compiled and dry-run on synthetic data at validation time, so a
-  broken cost function fails before the run; errors carry the physical .dat
-  line number and a NameError is reported as "not a built-in variable". New
-  diagnostics: bad_loss, legacy_loss_keys, loss_legacy_ignored,
-  loss_round_unused, costfn_registry_bad.
-- fine_tuning gains a 5-tuple (mode, algo1, algo2, algo3, perturb) with no A/B
-  coefficients: each round's cost function is its own Loss_1 / Loss_2 /
-  Loss_3 block, falling back to the file's Loss block. The legacy 11-tuple and
-  14-tuple still parse and behave exactly as before. Each stage's
-  glade_output writes the round's actual cost function as a plain Loss block,
-  so a stage re-runs standalone unchanged.
-- Resumable MCMC: every step is flushed to HDF5, by default
-  <run dir>/mcmc_chain.h5 (runjob gains --checkpoint PATH), and an existing
-  file is resumed automatically - no history is replayed and no walker is
-  re-seeded, so the continued chain is the chain an uninterrupted run would
-  have produced. The file carries a glade_fingerprint attribute hashing the
-  prior, loss, grid, cosmology and every dimension; a fingerprint or
-  (walkers, ndim) mismatch is a hard error instead of two different posteriors
-  spliced together. Extended-source MCMC is not checkpointed. New dependency:
-  h5py.
-- New .dat key MCMC_MOVES (default 'stretch' = emcee's StretchMove, exactly as
-  before): 'de' switches to a 0.9 x DEMove(gamma0=0.10) +
-  0.1 x DEMove(gamma0=1.0) mixture, measured at 1.7-2.1x more effective
-  samples per step on 20- and 26-dimensional wide-prior chains. Snooker is
-  deliberately not offered - emcee 3.1.6's DESnookerMove is mis-normalised and
-  biases marginals narrow.
-- New .dat key MCMC_INIT_COV (default unset): 'laplace' shapes the initial
-  walker cloud from the likelihood itself - a finite-difference Hessian for
-  the directions, a profile walk along each for the widths; any other value is
-  read as the path of an existing HDF5 chain whose sample covariance seeds the
-  walkers. Both then solve one scale so the typical walker sits about ndim/2
-  in log-prob below the seed. Only consulted when MCMC_PERTURBATION <= 0 and
-  the run has a seed (the DE best, or --seed-params).
-- MCMC_PERTURBATION <= 0 is no longer a degenerate value but "size the initial
-  ball automatically": scales 1e-2 ... 1e-6 of the box width are probed and
-  the largest one whose median walker still has log-prob >= seed - ndim/2 is
-  used.
-- runjob gains --seed-params <best_params.txt>, so a pure mcmc run can start
-  from an existing best fit (values re-encoded into the search space, log10
-  for mass-like dims; a missing name falls back to the box centre with a
-  warning, an out-of-box value is clipped loudly).
-- MCMC outputs: new mcmc_chain.npy (raw chain) and mcmc_tau.npy, plus printed
-  tau (max/median, chain length in units of tau) and ESS. mcmc_summary.txt
-  gained a header (chain shape, burn-in, seeded or not, tau/ESS) and a
-  per-parameter tau column, and a log10-sampled dimension is now written as
-  "log10(name) = ... # name = <linear value>" - scripts parsing the old layout
-  need updating. MCMC_BURNIN larger than the chain is clamped to length - 1
-  with a warning instead of producing an empty posterior.
-- Result figure: when the micro-image audit resolves an observed image into
-  several roots during glafic verification, the triptych redraws that image's
-  model magnification bar as the cluster Sigma|mu|, writes the physical loss
-  in the title and tags it "FAKE SOLUTION" when the audit convicts the fit
-  (the red mu@obs dot stays single-root, so the gap is exactly what the blind
-  spot was hiding).
-- Two research-only Python APIs (no .dat key; MCMC_MOVES does not accept
-  them): core/mcmc/moves.py LocalDEMove, a DE move whose difference vector
-  comes from the k nearest complementary walkers with the exact Hastings
-  correction, so a chord follows a curved ridge instead of cutting across it;
-  and core/mcmc/shear.py ShearMap / ShearedLogProb, a unit-Jacobian
-  reparameterisation that straightens a bent posterior (fitted to a pilot
-  chain, so no Jacobian term is needed).
-- Fixes: the MCMC likelihood no longer folds an engine ImportError into -inf
-  (a missing PYTHONPATH now fails loudly instead of reporting an all--inf
-  "pathological" posterior); WebUI unit-profile and preset names go through
-  esc(), closing an innerHTML injection path; and the Clave resolution-clamp
-  wording had its inequality inverted - it reads "finest effective grid
-  <= 4096x4096, initial grid <= 1024x1024, maxlev <= 8" (UI and manual fixed).
-- 18 new `tools/` scripts that target the modern pipeline (they read
-  `runs/<id>/` and are model-agnostic); manual §9.6 tabulates them: MCMC
-  diagnostics (`mcmc_diag`, `mcmc_report`, `mcmc_identifiability`,
-  `mcmc_wall_probe`, `mcmc_maxlev_check`, `mcmc_autocheck_audit`,
-  `mcmc_roughness`), sampler tuning (`mcmc_gamma_probe`, `mcmc_move_bakeoff`,
-  `mcmc_shear_probe`, `mcmc_shear_run`), workflow (`reseed_from_chain`,
-  `make_wide_dat`, `verify_to_calcimage`, `check_center_spread`,
-  `source_plane_map`), a figure tool (`micro_zoom`) and `ram_watchdog.sh` (under
-  WSL2 a CUDA over-allocation spills into host RAM and takes down the VM).
-- Compatibility: with no Loss block and the shipped active presets, every
-  number is bit-identical to V0.7 (legacy keys only gain a deprecation
-  warning). Three breaking changes: a decorative all-'#' line of six or more
-  characters in an old .dat is now an opening fence (unterminated = syntax
-  error); Loss / Loss_1..3 are reserved names an older file must rename away
-  from; and a .dat carrying a fenced block cannot be read by a pre-V0.8 GLADE.
-  Separately, the infeasible-walker resampling width changed from
-  max(MCMC_PERTURBATION, 0.02) to 3 x MCMC_PERTURBATION, so such a run is no
-  longer bit-identical to V0.7.x at the same seed.
-- Version: core / glade / Rhongomyniad all move to 0.8.0.
-
-V0.7.3 - conditional central-image rule: center_image_ignore / ignore_center_mag
-         / ignore_global_mag
-
-- Background: the historical point-source rule was "at exactly n_obs+1
-  predicted images, unconditionally drop the lowest-|mu| one" - i.e. one
-  central image of ANY brightness was always forgiven. Native glafic only has
-  the binary chi2_checknimg (any extra image -> 1e30 reject / any extra image
-  -> silently ignored); neither side had a brightness threshold. This release
-  makes "how bright may the 5th image be before it stops being ignored"
-  configurable.
-- New .dat key center_image_ignore (default True; alias CENTER_IMAGE_IGNORE):
-  the predicted image nearest the macro-lens centre is dropped ONLY when its
-  |mu| < ignore_center_mag; a brighter central image counts as a real extra
-  image and the candidate fails the image-count check ("a central image this
-  bright would have been observed"). The rule drops at most one image and
-  runs regardless of the count (a faint central image among exactly n_obs
-  predictions is dropped too, falling through to missing_img_penalty / hard
-  reject). False restores the pre-V0.7.3 unconditional lowest-|mu| drop
-  bit-identically.
-- New .dat key ignore_center_mag (default 0.1; alias IGNORE_CENTER_MAG): the
-  |mu| threshold above, strict '<'.
-- New .dat key ignore_global_mag (default 0.0 = off; alias IGNORE_GLOBAL_MAG):
-  every predicted image with |mu| below this is dropped before any count
-  logic (any position, any count). The micro-image guard (auto_check) is
-  exempt twice over: a faint seed root inside a compact perturber's trigger
-  zone survives the cut (the single-root |mu| is not the observable there -
-  the cluster Sigma|mu| is; cutting the seed would reopen the blind spot and
-  crown bright-single-root fakes, fixed after adversarial review), and the
-  zoomed cluster roots themselves are never filtered.
-- The lens centre: scoring paths that hold the concrete scene use the
-  candidate's ACTUAL macro-lens (x, y) per candidate (first component whose
-  effective role is 'lens'; Nl/Ns suffix first, else the schema category -
-  the same resolution as the micro-audit role gate; falls back to the first
-  component - mark the main halo Nl when a dual-use profile is listed after
-  a perturber). Scene-less side paths (e.g. the WebUI amoeba figure) fall
-  back to the config-level midpoint; shared {lo, hi} variables are converted
-  to engine units via their slot's unit_scales factor (fixes the initial
-  1000x centre offset under a non-default UnitSetting).
-- validate guards: ignore_center_mag / ignore_global_mag must be finite
-  numbers >= 0 ({lo, hi} name collisions get the rename hint) and
-  center_image_ignore must be True/False - a negative threshold would
-  disable BOTH the conditional and the legacy drop and reject every
-  n_obs + 1 candidate without a diagnostic, so all are hard ERRORs. glafic
-  verify now scores partial matches when missing_img_penalty > 0 (same
-  convention as the in-loop loss) instead of giving up on a count mismatch.
-- Uniform across every path: CPU DE / BIPOP-CMA-ES / jSO, batched GPU
-  (audited and unaudited inline paths, same floats), MCMC, all fine_tuning
-  rounds, the report triptych, glafic verify, and the WebUI amoeba figure;
-  tools/verify_to_calcimage pinned .dats carry the three keys. The extend
-  path is unaffected (its point term follows glafic's own chi2_checknimg
-  semantics).
-- Every fine_tuning stage (round 1 and each chain's round 2 / round 3) now
-  renders its own result.png triptych into its ft_* subdir the moment the
-  stage completes (same renderer as the final figure, in that stage's own
-  loss convention); best_params.txt and the pinned glade_output .dat are
-  still written first. A failed render only warns, each status.json stage
-  entry gains a "triptych" field, and the WebUI result area shows the stage
-  figures as they appear.
-- auto_check = 2: strict in-loop gates for the micro-image audit. The
-  V0.7.2 gates act on the OPTIMISTIC lower bound (triggered images'
-  magnification terms erased) - when every image sits in a trigger zone
-  (king cores of tens of mas: r_trig = 10*theta_scale + 2 mas swallows the
-  whole sub-halo search box) the entire mag chi2 is erased and the gates
-  stop gating: every candidate is audited (measured: nfw-king round 2 at
-  65-70 s/generation vs nfw-nfw at 9-10 s). auto_check = 2 gates on the
-  ACTUAL values instead: a candidate is micro-solved only when its plain
-  loss strictly beats the previous generation's best AND its actual
-  fixed-convention chi2 (1*chi2_pos + 1*chi2_mag) is <= 300. Documented
-  trade-off: an obs-boosted blend whose single root is fainter than the
-  observation is no longer rescued mid-loop; the directional guarantee "a
-  record-breaking fake is always audited" is kept (within chi2 <= 300).
-  The report layer still audits the final winner unconditionally and MCMC
-  audits every walker unconditionally; the CPU rail applies the chi2 half
-  only (no cross-candidate best under multiprocessing). validate now
-  guards auto_check (anything outside True/False/0/1/2 is an ERROR instead
-  of silently bool()-ing to True).
-- Clave resolution settings (gear): a new gear button right of the CPU/GPU
-  switch opens a settings dialog (a single "Resolution" page for now; the
-  page list is ready for more). pix_poi can be switched from "auto (adapts
-  to the scene)" to a manual value, and maxlev (1-8) is settable; the
-  dialog live-shows the finest effective grid dp = pix_poi / 2^(maxlev-1)
-  and the values the server actually used last run. Settings persist in
-  localStorage, "Apply" recomputes immediately, and both findimg and the
-  exported .dat use the same effective grid keys. Safety clamps (manual
-  values only - fully-auto requests stay bit-identical to the old path):
-  finest effective grid <= 4096x4096, initial grid <= 1024x1024,
-  maxlev <= 8. glafic's per-level lookup tables grow with the finest grid:
-  unclamped, a few-mas initial grid at maxlev 8 was measured to allocate
-  7+ GiB and stall for minutes; clamped, the same request finishes in
-  0.2 s.
-- fine_tuning's leading element is now a mode 0/1/2 (True/False still map
-  to 1/0, fully backward compatible): 0 = off; 1 = the existing behaviour
-  (round 2 fits all substructures in one joint search); NEW 2 = round 2
-  optimizes each substructure SOLO, in component order - each run keeps
-  only "macro (frozen at the chain seed) + that one substructure" and
-  removes every other substructure, shrinking the search space so a single
-  perturber's basin is not drowned by the joint high-dimensional search.
-  When all solo runs finish, their bests are re-assembled into one
-  combined model and scored (micro-audited when auto_check is on, A2/B2
-  units); that combined loss is the chain's round-2 loss for pruning and
-  the round-3 joint polish. Solo stages are archived in
-  ft_round2_<name>_chain<n>/ (the component name is sanitized to
-  filesystem-safe characters, capped at 24 chars, and de-duplicated by
-  component index on collision -- a .dat does not forbid duplicate names,
-  and unsanitized names would overwrite each other or escape the job
-  directory), the combined model stays in ft_round2_chain<n>/;
-  status.json's fine_tuning block gains a mode field.
-  A substructure with no {lo,hi} skips the solo pass and rejoins fixed;
-  under mode 2 a shared {lo,hi} variable spanning more than one
-  substructure component falls back to a normal run (each solo run would
-  fit its own copy).
-
-V0.7.2 - three-stage auto_check micro-audit gating (role gate + two loss gates)
-
-- Role gate: components in a MAIN-LENS role are no longer treated as compact
-  perturbers.
-  - Effective role = the Nl/Ns index suffix when present, else the model's
-    schema category; 'lens'-role components are exempt from the audit,
-    'substructure'-role components still go through the size gate
-    (theta_scale <= 100 mas).
-  - Dual-use profiles (nfw / king / jaffe / tnfw, ... - schema default
-    substructure): unmarked -> size gate as before; an explicit "l" suffix
-    (declared main lens) -> exempt. Conversely a galaxy model (sie / sers, ...
-    - schema default lens) marked "s" (e.g. a satellite galaxy modeled as sers
-    near an image) is forced through the size gate. Locking never changes the
-    verdict (a LOCKED compact sub-halo is still audited).
-  - Background: in SIE-pm round-1 wide sampling, 80% of random candidates
-    triggered the audit through their SIE (sigma < 88 km/s counts as
-    "compact") or a low-mass Sersic, costing ~5x per generation - macro
-    candidates that physically cannot fake a solution via micro-images.
-- Two loss gates (in-loop optimizer audits only; the report-layer audit of the
-  final winner stays unconditional). Both gate on the OPTIMISTIC LOWER BOUND
-  of the audited loss: the Sigma|mu| substitution can only RAISE a triggered
-  image's |mu|, so erasing every triggered image's magnification term gives a
-  true lower bound. This protects BOTH directions - a fake (over-predicted
-  |mu|) can never break the record unaudited, and a true solution that needs
-  the blend to reach an obs-boosted flux (the flux-anomaly headline case) is
-  never hidden by the gates:
-  - Gate 1 (batched GPU path only): the optimistic bound is still worse than
-    the best loss at the end of the previous generation -> skip the
-    micro-solve, score plainly. The reference is frozen once per generation -
-    chunk order cannot matter and same-seed runs stay exactly reproducible.
-  - Gate 2 (GPU and CPU paths): the optimistic bound of a FIXED-convention
-    chi2 (1*chi2_pos + 1*chi2_mag, no penalties, |mu| comparison, immune to
-    LOSS_COEF_A/B) above 300 skips the micro-solve. The cap is the internal
-    constant AUDIT_GATE_CHI2 = 300 - deliberately not a .dat key, so it stays
-    comparable across input files.
-  - Neither gate applies to MCMC (every walker's likelihood shapes the
-    posterior, so audits stay unconditional there); gate 1 does not apply to
-    the CPU path (a shared generation reference across scipy DE worker
-    processes would depend on scheduling order).
-- Audit-convention coherence (fixed after adversarial review): the fine_tuning
-  round-3 incumbent guard re-score and the runjob winner headline re-score now
-  use the AUDITED convention (engine binding or the vendored glafic binary as
-  the solver, best-effort with a plain-loss fallback) - an unaudited
-  single-root score could otherwise slip past the guard and be crowned, or
-  hand a micro-image fake a headline discount. MCMC-only mode (--mode mcmc)
-  now strips mag_trend_coef for active-fine_tuning .dat files too (previously
-  only findimage/de+mcmc did, so the same input yielded two different
-  posterior conventions depending on the entry mode).
-- Reserved-name protection: a component tuple or expression that references a
-  scalar sharing its name with a reserved algorithm key (e.g. an older .dat
-  using mag_trend_coef as its own constant) still parses as before, but lint
-  now emits a reserved_key_ref WARNING explaining that the same assignment
-  also configures the key; the {lo,hi} variable collision error carries a
-  rename hint.
-- Measured (SIE-pm.dat round-1 setup, RTX 4080 SUPER): audit overhead down
-  from 5.0x per candidate to 1.1x.
-- New .dat key mag_trend_coef (default 0 = off, must be >= 0; alias
-  MAG_TREND_COEF): a one-sided magnification-trend prior for macro-only fits
-  of systems with suspected substructure. Each matched image contributes
-  coef * max(0, |mu_pred| - |mu_obs|) - zero while the macro UNDER-predicts
-  |mu| (there is headroom for the substructure to brighten), penalized only
-  when it OVER-predicts. Physical basis: a compact subhalo's net effect on an
-  image is to RAISE |mu| (the Sigma|mu| micro-image sum), so the macro should
-  leave brightening room. The rule is parity-unified: positive image pred <=
-  obs is free, negative image pred >= obs is free (i.e. |mu_pred| <= |mu_obs|
-  is free, so pred=-3/obs=-5 costs 0, while pred=-7/obs=-5 costs coef*2). A
-  linear hinge (not quadratic), so it never dominates the positional chi2 far
-  from the solution; always computed from |mu|, independent of abs_mag. A
-  negative coefficient would reward over-prediction and is rejected by
-  validate as an ERROR. Recommended together with B1 = 0. Two scoping controls:
-  - fine_tuning 14-tuple per-round override (preferred): an MTn after each
-    round's B, (activate, algo1,A1,B1,MT1, algo2,A2,B2,MT2, algo3,perturb,
-    A3,B3,MT3). Macro-only: MT1>=0, MT2=MT3=0 (the substructure rounds must
-    fit magnifications head-on; MT2/MT3>0 still runs but emits a
-    fine_tuning_advisory warning). The per-round MTn overrides the standalone
-    key inside the pipeline.
-  - standalone key + 11-tuple (legacy): applies to round 1 only; rounds 2/3,
-    the winner's headline re-score, verify and MCMC strip it. A plain
-    (non-fine_tuning) run applies the standalone key as set.
-- Implementation: SceneComponent gains a category_override field carrying the
-  Nl/Ns suffix (threaded through OptProblem); new fixed-convention helper
-  micro_audit.audit_gate_chi2; BatchedGPUObjective gains an audit_gates
-  constructor flag (the MCMC wrapper disables it explicitly).
-
-V0.7.1 - fine_tuning staged optimization (macro -> substructure -> joint polish)
-
-- New .dat key fine_tuning (absent = off by default):
-  fine_tuning = (activate, algo1, A1, B1, algo2, A2, B2, algo3, perturb, A3, B3)
-  with companion keys fine_tuning_top_k (diverse basins / chains, default 3) and
-  fine_tuning_diversity (basin-diversity criterion: at least one dimension
-  differs by >= diversity x that dimension's bound width, default 0.1).
-- Round 1 removes every substructure component and globally searches only the
-  user-optimizable macro (main lens + source) parameters; the top_k mutually
-  diverse basins from the search history seed independent chains.
-- Round 2 freezes each chain's macro (source position included) at its seed and
-  optimizes only the substructure {lo, hi} parameters.
-- Round 3 first prunes (a chain whose round-2 loss is an order of magnitude
-  worse than the best is dropped), then re-opens EVERY lens / substructure /
-  source parameter -- user-fixed or optimizable alike -- in a narrow
-  value*(1 +- perturb) box and polishes jointly; the winner is the final
-  result, and a runner-up within 2x of the winner is called out in the log
-  (the data may not distinguish the two solutions).
-- Per-round algorithms: DE / BIPOP-CMA-ES / jSO (amoeba is NOT supported --
-  that is the glafic-binary rail); AN/BN override LOSS_COEF_A/B per round while
-  budgets still come from the usual DE_*/CMAES_*/JSO_* keys. The lens vs
-  substructure split uses the STRICT rule: an Nl/Ns index suffix wins, else the
-  model's schema category (never the report-marker "optimizable => substructure"
-  default -- that would delete the main lens in round 1).
-- When an activation precondition fails (no main lens, no substructure, nothing
-  to optimize in round 1 or 2, extended-source mode, or a shared {lo, hi}
-  variable spanning both a lens and a substructure component) the run falls
-  back to a normal single optimization with a warning.
-- Deliberate semantics: redshifts and hubble keep their original optimizability
-  in round 3 (a user-fixed z is a measurement and does not wander); an
-  originally-fixed exact zero stays fixed while an originally-optimizable zero
-  falls back to +- perturb x (hi - lo); shared variables remain ONE shared
-  dimension (still shared after the round-3 narrowing); _unused parameter slots
-  are skipped. With the substructure removed, the round-1 macro may form fewer
-  images than observed -- if the hard reject empties round 1, consider
-  missing_img_penalty > 0 or a round-1 B1 = 0 (see SPEC.md).
-- Per-stage deliverables land in ft_round1/, ft_round2_chain<n>/,
-  ft_round3_chain<n>/ under the run directory (best_params.txt + a reusable
-  glade_output_*.dat, written BEFORE any glafic figure so a C-binding abort
-  cannot lose them); status.json gains a fine_tuning summary (per-chain seed /
-  round2 / round3 losses and prune flags); the winner then flows through the
-  normal triptych / glafic-verify / MCMC machinery (the MCMC seed is re-mapped
-  onto the user's ORIGINAL {lo, hi} bounds, so the prior is unchanged).
-- WebUI: the Editor template tree (Algorithm parameters) gains a "Fine-tuning
-  (staged)" snippet; no new mode is needed -- findimage / de+mcmc automatically
-  take the staged pipeline when fine_tuning is active (the CLI --optimizer is
-  ignored there; the .dat tuple decides each round).
-- Safety hardening (landed after an adversarial review pass):
-  - The round-3 box is intersected with the user's original {lo, hi} (for
-    originally-optimizable parameters) and clamped to the engine's hard
-    parameter domains (ellipticity e < 1, Sersic n in [0.06, 20], power-law
-    gamma in (1, 3), ...) -- crossing those makes glafic exit() at the C level,
-    killing the whole process; a box that collapses under clamping keeps the
-    parameter fixed.
-  - Round 3 can only IMPROVE a chain: the incumbent (box centre) is re-scored
-    under the round-3 objective and kept whenever the polish fails to beat it
-    (skipped chains get the same re-scoring, so all chains' final losses
-    compare in the same units).
-  - The winner's headline loss is re-expressed in the .dat's own LOSS_COEF_A/B
-    convention (per-stage files keep each round's own), so status /
-    best_params / triptych / glafic-verify read like a normal run.
-  - The MCMC seed re-mapped onto the full problem is clipped into the user
-    bounds (the round-3 box may lawfully poke past them, and an out-of-prior
-    seed collapses the walker init).
-  - select_diverse never pads the chains with INVALID_LOSS candidates; derived
-    round configs pin the Nl/Ns classification (so the report never marks the
-    main lens as a subhalo) and strip the fine_tuning keys (per-stage
-    glade_output files are directly re-runnable single-stage inputs).
-  - fine_tuning / fine_tuning_top_k / fine_tuning_diversity (and their UPPER
-    aliases) are reserved names from this release on; an older .dat using them
-    as custom variables must rename them (the error message says so). On the
-    library path, glade.optimize() warns about an active fine_tuning key and
-    points to the newly exported glade.run_fine_tuning().
-- New tests: core/tests/test_fine_tuning.py (parsing / validation / partition /
-  freezing / perturbation / pruning / domain clamping / no-regression guard /
-  end-to-end / determinism, 22 cases).
+- A GPU out-of-memory no longer masquerades as a converged fit: the new .dat
+  key chunk_size sets the batch size, a CUDA OOM halves the batch and retries
+  the same candidates, and three whole-population failures in a row abort the
+  run.
+- BIPOP-CMA-ES gained CMAES_STOP_AT_LOSS: end the whole search once the loss
+  reaches the target.
+- The Editor's templates were overhauled (stale GPU / extended-source notes,
+  _unused parameter slots that wasted a search dimension, missing keys); a
+  crashed job now reports state "error" instead of hanging at "running".
 
 
-V0.7.0-Rave - micro-image blind-spot auto_check + BIPOP-CMA-ES/jSO optimizers + glade_output auto-export + unit system
+V0.8.0-Crave
 
-- Major fix: micro-image blind-spot auto_check (on by default).
-  - A new verify-layer micro-image audit, core/micro_audit.py (micro_audit): for
-    every matched image it reruns a local fine-grid findimg, sums Sigma|mu| and
-    physical_loss, and flags fake_solution (a real source missed by a too-coarse
-    grid and wrongly accepted as a valid solution).
-  - A new trigger-based Sigma|mu| check inside the optimization loop itself: CPU
-    goes through periodic glafic rescale cycles, GPU through batched local-seed
-    Newton (kept batched, not serialized per candidate).
-  - With auto_check=False, behaviour is bit-identical to the prior release --
-    no existing .dat's fit result changes.
-  - Conviction / zero-false-positive anchor tests T1-T4 all pass: the nfw-pm
-    pairing (Sigma|mu|=41.2) is now correctly convicted (previously accepted as
-    valid), and the nfw-nfw pairing shows zero false positives (a valid solution
-    stays accepted).
-- Two new optimizers: BIPOP-CMA-ES and jSO (both faithful from-scratch
-  implementations, not third-party wrappers) -- jSO follows the CEC2017 paper
-  and reference code, BIPOP follows Hansen (2009) / pycma's restart bookkeeping
-  (core/optimize/cmaes.py, core/optimize/jso.py, sharing the population
-  evaluator in core/optimize/evaluator.py). Point-source path only; both a CPU
-  rail (glafic multiprocess) and a GPU rail (Rhongomyniad batched) are
-  selectable. New .dat key OPTIMIZER (DE / BIPOP-CMA-ES / jSO) plus per-algorithm
-  CMAES_* / JSO_* hyperparameter keys; the Python API mirrors this as
-  glade.optimize(algorithm=...).
-- New glade_output_<run-dir-name>.dat: every run now auto-writes a complete,
-  ready-to-reuse glade input file with every {lo, hi} optimizable parameter of
-  this run replaced by its best-fit fixed value, so it can be dropped straight
-  back into GLADE or archived.
-- WebUI FindImage: the five backend buttons are replaced by a single Backend
-  settings icon; its panel picks Backend x purpose (Calcimage = representative
-  values, find images without optimizing / Optimize / MCMC-only) x algorithm,
-  with the active pipeline shown persistently. The panel now sits where the
-  terminal used to be, and the selection is remembered automatically.
-- Editor: the Algorithm parameters template tree is now grouped by backend --
-  CPU-glafic (DE / DE-extend / BIPOP-CMA-ES / jSO) and GPU-rhongomyniad (DE /
-  BIPOP-CMA-ES / jSO) -- plus a new UnitSetting button opening a unit
-  configuration dialog.
-- Unit system (core/format/units.py):
-  - Fixed a long-standing doc/comment bug: glafic's mass parameters are really
-    in h^-1 Msun, not Msun as the comments previously claimed.
-  - New UnitSetting unit profiles: InputFiles/<name>.units.json, referenced from
-    a .dat via the UnitSetting key; supports real numeric conversion (not just
-    display text) for mass (h^-1 Msun / Msun), observed image position (mas /
-    arcsec), component position scale (arcsec / mas), and source position
-    (arcsec / mas). With no profile given it falls back to DEFAULT_UNITS,
-    matching prior-release behaviour exactly.
-  - User-defined shared variables ({lo, hi} shared variables) stay dimensionless
-    and inherit the unit of whichever field they are inserted into.
-- New tests: core/tests/test_micro_audit.py, test_optimizers.py, test_units.py.
-- Version: glade/__init__.py, Rhongomyniad/rhongomyniad/__init__.py and
-  core/__init__.py all bumped __version__ to 0.7.0 (core/__init__.py had been
-  stuck at V0.4.5 since it stopped following releases; now back in sync).
-- README: top banner updated from V0.6.0 to V0.7.0-Rave, keeping only the
-  newest release's summary (history stays in the History table and the
-  changelogs); History table gains a 0.7.0-Rave row.
-- .gitignore: new V0.7.0 section adding a `!webui/static/icons/*.png` exception
-  (the new WebUI backend-settings icons) so the blanket *.png rule does not
-  swallow them, following the existing source/icon/*.png precedent.
+- The loss function is now fully customisable. Build it like LEGO blocks in the
+  WebUI's Settings dialog, or write it straight into the input file as a
+  ###### Loss block; anything you use often can be saved as a preset.
+- MCMC can resume from a checkpoint, so an interrupted run no longer starts
+  over. Two new keys, MCMC_MOVES and MCMC_INIT_COV, make high-dimensional
+  chains mix much faster.
+- Each of the three fine_tuning rounds can use its own loss function.
+- Various bugs fixed, along with UI improvements.
+- Note: a whole line of six or more '#' in an old .dat is now a code fence, and
+  Loss / Loss_1 / Loss_2 / Loss_3 are reserved names. mcmc_summary.txt now
+  writes log10-sampled parameters as "log10(name) = ...", so scripts that
+  parse it need updating.
 
 
-V0.6.1 - one-shot updater update.sh + Clave legal .dat export & canvas alignment
+V0.7.3
 
-- New updater script update.sh: pull the latest code from GitHub and refresh an
-  existing install in place, no reinstall needed.
-  - "Update from GitHub": fetch, then fast-forward the current branch (safe
-    auto-stash of genuine local edits; on conflict it rolls back to a clean new
-    version, keeps the edits safely in git stash and says so, and never builds on
-    a tree with conflict markers); rebuild the glafic C engine ONLY when its
-    sources (*.c/*.h/Makefile/bootstrap) changed; upgrade Python deps only when
-    requirements.txt changed; regenerate env.sh / run_*.sh only when their
-    generator (bootstrap) changed; then optionally add/update GPU (PyTorch) and
-    re-verify.
-  - "Add / update GPU": install PyTorch only, turning a CPU-only install into a
-    GPU one in place -- no code change, no rebuild.
-  - It reuses the bootstrap build functions (sourced, never re-run), so an update
-    builds glade exactly the way a fresh install does (including a regenerated
-    Makefile when new glafic sources are pulled); both bootstraps now guard with
-    BASH_SOURCE so sourcing loads their functions without auto-running the install.
-- bootstrap (Linux / macOS) enhancements:
-  - Python version guard: hard floor 3.10 (numpy 2.x / scipy 1.17 do not support
-    older), with a recommend-3.11+ notice below 3.11.
-  - Optional GPU backend install: interactively install PyTorch (Linux: CUDA /
-    CPU-only / skip; macOS: CPU+MPS / skip); a torch failure is non-fatal (the
-    CPU-only install stays fully functional).
-  - The post-install self-check now also does `import glade` (the library facade)
-    and reports PyTorch/CUDA (MPS on macOS) availability without failing when torch
-    is absent.
-- Clave: export now produces a legal glade .dat (replacing the old freeform text).
-  - Writes the lenses (params locked, in glafic set_lens order), grid and source,
-    and auto-generates the observation block from Clave's computed images
-    (obs_positions_mas_list etc.; the error columns are placeholders to edit);
-    lens types GLADE does not know are downgraded to comments with a warning.
-  - The exported .dat is validated through GLADE's full load_config pipeline and
-    errors/warnings are returned; under the WebUI it is saved straight into the
-    workspace InputFiles/ (timestamped name clave_YYYYMMDD_HHMMSS.dat), falling
-    back to a browser download in standalone mode.
-  - Canvas rendering now matches glafic's pa convention (measured East of North,
-    i.e. the mass major axis at world angle pa+90): the lens shape, rotation
-    handle and crosshair all sit on the major axis (the previous 90-degree offset
-    drew the ellipse at the wrong orientation vs the engine).
-  - FOV estimate fix: the NFW family (nfw/anfw/gnfw/tnfw/ein) r1 is a dimensionless
-    concentration, not a radius -- estimate the extent from the mass instead; and a
-    hard 60-arcsec cap on the field margin so a huge-mass lens (e.g. the default
-    1e13 Msun NFW) can no longer blow the field past glafic init()'s nx_ext>20000
-    limit and trigger a process exit that takes the server down.
-  - i18n completed (document title, drag-to-reorder, type search, GPU tooltip and
-    errors, lock state, the export messages, ...) and now follows the WebUI
-    language toggle: parent postMessage, same-origin glade_lang changes, and a
-    ?lang= URL init; toggling inside Clave also writes glade_lang back.
-- WebUI: clicking the language button syncs the language to the Clave iframe via
-  postMessage (and passes ?lang= on its first load).
+- Three new keys control the central image: center_image_ignore,
+  ignore_center_mag and ignore_global_mag - a bright central image is no longer
+  ignored unconditionally.
+- auto_check = 2: a stricter in-loop audit gate, so big-core models such as
+  king no longer audit every candidate.
+- fine_tuning renders a result figure at the end of every round; new mode 2
+  optimises the substructures one at a time in round 2.
+- Clave gained a resolution setting (the gear button).
 
 
-V0.6.0-GREY - comprehensive bilingual user manuals + README wrap-up
+V0.7.2
 
-- Two complete user manuals were added under manual/, written for a physics
-  undergraduate with basic programming skills (not a lensing specialist); the
-  English and Chinese versions are strictly fact-aligned (12 chapters / 104
-  headings each):
-  - manual/GLADE_Manual_en.md (English, ~1900 lines)
-  - manual/GLADE_Manual_zh.md (Chinese, ~1750 lines)
-  Coverage: supported systems & WSL2 specifics (WSLg terminal windows, localhost
-  forwarding, \\wsl$ file transfer, CUDA passthrough, the manual torch install);
-  bootstrap install/uninstall walkthrough; a 15-minute quick-start tutorial;
-  control-by-control reference for the three WebUI tabs (FindImage's five rails
-  and run flow, the Editor's Explorer/Monaco/template panel with every template
-  enumerated, Clave's canvas interactions and 15-model picker); the full .dat
-  specification (grammar, the 27 deflector + 5 extended-profile parameter tables,
-  every config key with its default, shared variables, observation expressions,
-  multi-file merge, the validation-error catalogue); algorithm chapters on
-  DE / MCMC / extended-source fitting, GPU batching, gpu_precision and the amoeba
-  rail; a file-by-file guide to runs/ outputs (how to read the triptych / corner /
-  trace figures); CLI runjob, the import glade function reference, direct
-  rhongomyniad use and the translator; a dedicated TOL_ROMBERG_JHK warning chapter
-  (stripe-artifact mechanism and measured numbers, when to worry, how to rebuild);
-  a troubleshooting FAQ indexed by the actual error strings; and glossary /
-  version-history / citation / env-var / file-format appendices.
-- Production pipeline: 13 parallel research agents read every subsystem into fact
-  sheets -> manuals written -> 8 adversarial fact-check agents tried to refute
-  each chapter against the code, fixing 20 findings (iteration-frame colormap
-  direction, the uninstall flow, the inert legacy keys still receiving defaults,
-  the over-1-sigma penalty being linear in the full residual, ...); the EN/ZH
-  parity check found 0 divergences.
-- Code facts confirmed during the check and documented in the manuals: Clave's
-  pow/pert/gaupot add-lens dialog labels were swapped relative to what the
-  engine does with the values — the field labelled "Fiducial zs" was passed to
-  set_lens as the lens redshift, and gaupot even fed its "Dispersion" field
-  into the zs_fid slot and "Central k0" into the sigma slot (fixed in this
-  release, see below); extended-source observed FITS must be 32-bit float
-  (BITPIX -32); some in-repo docs (Rhongomyniad README, core/SPEC.md section 6)
-  lag behind V0.6.0 (the README banner was brought up to date in this release) —
-  the manuals' scope note says the code wins.
-- Clave fix: the pow/pert/gaupot dialog fields now follow the engine convention
-  — the first z field is the lens redshift (default 0.5) and p1 is the fiducial
-  source redshift zs_fid (default 1; keep it above the lens z); gaupot's r1/r2
-  corrected to Gaussian width sigma (arcsec, default 0.5) / central kappa0
-  (default 0.1). Consistent with manual 6.4, Import to Clave and the glafic
-  export path; all three models smoke-tested against glafic with the corrected
-  defaults (each solves a physical 4-image configuration); manual 5.4.3
-  rewritten accordingly.
-- README: the top banner updated from V0.5.0 to V0.6.0, keeping only the latest
-  release's update notes (the old V0.5.0/V0.4.5/V0.4.4 paragraphs removed;
-  history remains in the History table and changelogs); source/GREY.jpg added at
-  the end; manual links added next to the changelog links; a 0.6.0-GREY row
-  added to the History table.
-- update_en.txt: back-filled a condensed English V0.6.0 entry (the English
-  changelog previously stopped at V0.5.3).
-- .gitignore: a new V0.6.0-GREY section — verified no existing rule swallows
-  manual/*.md or source/GREY.jpg, plus a defensive !source/GREY.jpg keep; also
-  ignores .claude/ (local session config) and EMAIL_to_Oguri.txt (internal
-  correspondence draft, mirroring the V0.5.1 dev-note policy).
+- Three-stage gating for the auto_check micro-image audit: the in-loop cost
+  drops from about 5x to 1.1x, and macro candidates are no longer mistaken for
+  compact perturbers.
+- New mag_trend_coef: a one-sided magnification prior for macro-only fits of a
+  system suspected of hosting substructure.
 
-V0.6.0 - Clave integration + full lens-model coverage + library packaging + WebUI theme/i18n
-(condensed back-fill; full details in Update.txt, Chinese)
 
-- Rhongomyniad completed: crline (straight critical line), acnfw (CSE-approximated
-  cored NFW; glafic's 201x88 CSE table ships as _tab_cache/acnfw_cse_v1.npz;
-  b in [0, 100) strict; b may be a per-candidate tensor) and gals (external galaxy
-  catalogue: summed pseudo-Jaffe members with Faber-Jackson scaling, glafic-style
-  lazy galfile.dat loading plus set_galfile()/readgals()/set_gals(); catalogue
-  values round-tripped through float32 for bit-parity with glafic's float storage)
-  — all 27 glafic lens models now run on the GPU (multi-plane still excluded),
-  each verified against the glafic binary to machine precision (~1e-14 relative
-  on the calcimage 8-tuple). crline/acnfw also gained the previously missing
-  core/format/schema.py ModelSpec entries (they were rejected even on the CPU
-  path before) and editor templates; gals' parameter layout was fixed to
-  p1=sigma / p6=a / p7=alpha.
-- Clave merged into the repo as clave/ (Flask blueprint at /clave) and embedded
-  as the third WebUI tab (lazy iframe; glafic/torch imports deferred so webui
-  startup is unaffected; python -m clave still runs standalone on port 6019).
-  Interaction upgrades: click-to-select + drag/rotate without Alt, mirrored
-  rotation direction fixed, rotation-handle distance capped, a live read-only
-  Images panel, and an Editor right-click "Import to Clave" for .dat/.input
-  files (bounds collapse via the same _midpoint rule as the glafic export).
-  New endpoint /api/files/import_clave.
-- WebUI: top-right language toggle (English/中文, default English) and
-  dark/light theme toggle (default dark; Monaco follows), both persisted in
-  localStorage; Explorer right-click Copy/Paste for files AND folders with
-  _copy/_copy2 auto-renaming (pasting a folder into itself refused); the
-  FindImage amoeba footnote removed. New endpoint /api/files/copy.
-- Library packaging: `import glade` works from any script (new glade/ facade
-  package bootstraps sys.path so glafic / rhongomyniad / core become importable;
-  heavy modules load lazily; glade.engine("cpu"|"gpu") returns the underlying
-  imperative engine module). env.sh and both bootstrap scripts now put the repo
-  root (and the previously missing Rhongomyniad path) on PYTHONPATH.
-- Verified with 27 Playwright (headless Chromium) browser tests and green core
-  tests (one outdated "gals unsupported on GPU" assertion updated).
+V0.7.1
 
-V0.5.3 - arithmetic expressions + observed-image references in .dat parameters
+- New fine_tuning: staged optimization in three rounds - macro, then
+  substructure, then a joint polish - keeping several distinct chains along the
+  way.
+- Each round's output goes to its own ft_* directory and can be re-run as is.
 
-Component parameters (and their {lo, hi} bounds) may now be arithmetic expressions that reference the observed image positions, evaluated automatically at load time:
 
-    'king1': (4, 'king', lens_z, {1e2, 1e8},
-              {img1_x-0.075, img1_x+0.075},
-              {obs_positions_mas_list[0][1]-0.075, obs_positions_mas_list[0][1]+0.075},
-              {0,0.9}, {0,180}, {0.00008, 0.0080}, {0.5, 2.5})
+V0.7.0-Rave
 
-- Operators: + - * / ** and parentheses (e.g. (img1_x+img2_x)/2 = the midpoint between two images). Numeric-only arithmetic is folded immediately; anything referencing observations is resolved after all files are merged.
-- Observed-image references:
-  - imgN_x / imgN_y  -- the N-th observed image (1-based).
-  - obs_positions_mas_list[i][j]  -- the same image, 0-based; j=0 -> x, j=1 -> y. img1_x is exactly obs_positions_mas_list[0][0], etc.
-  - These are NOT the raw mas value: they are converted to the engine (glafic lens) frame the optimizer uses (core.optimize.scene.build_obs): milliarcsec -> arcsec, the obs_x_flip sign on x, and center_offset applied -- x = x_sign*(mas_x/1000 - center_offset_x), y = mas_y/1000 - center_offset_y. So a {img1_x-0.075, img1_x+0.075} box is a +/-0.075 ARCSEC search box centred on where image 1 actually appears, and a lens placed there sits under the image (verified end-to-end against the glafic binary: amoeba lands the king exactly on the image's engine-frame position). Arithmetic constants are therefore in arcsec, engine frame.
-  - Other observation arrays (obs_magnifications_list[k], obs_pos_sigma_mas_list[k], ...) are also subscriptable but returned RAW (no frame/unit transform) -- only obs_positions_mas_list[i][0|1] / imgN_x|y carry the position transform.
-- Works on every rail: the {lo, hi} expressions resolve to ordinary bounds before the optimizer sees them, so DE/MCMC (CPU/GPU), the glafic-amoeba export (start_setopt + parprior ranges), and the editor's live lint all handle them identically.
-- Clear errors for an unknown name, an out-of-range image index, a reference used without observations, function calls (only +-*/** are allowed), and obs-position expressions placed in a scalar assignment (or nested in a list scalar) -- they are component-only.
-- Hardened via a multi-agent adversarial review (4 issues found + fixed): expressions resolve in the SAME engine frame the optimizer uses even when center_offset/obs_x_flip are omitted from the .dat (they fall back to DEFAULTS, not 0/False -- the bug would otherwise have silently mis-placed the lens); `**` overflow / 0**-n surface as clean diagnostics instead of raw Python exceptions; malformed obs arrays and list-nested expressions are rejected with a proper error rather than crashing at fit time.
+- Major fix: the micro-image blind spot. auto_check (on by default) re-checks
+  whether an image was missed by too coarse a grid and flags fake solutions
+  that used to pass as valid.
+- Two new optimizers, BIPOP-CMA-ES and jSO (written from the papers, not
+  wrapped), available on both the CPU and GPU rails.
+- Every run now exports glade_output_<run>.dat: a complete input file with the
+  best fit locked in, ready to re-run or archive.
+- New unit system, UnitSetting: real conversions between h^-1 Msun / Msun and
+  mas / arcsec.
+- WebUI: FindImage gets a backend settings panel, and the Editor's algorithm
+  templates are grouped by backend.
 
-V0.5.2 - native glafic amoeba + optimize-ready export
 
-Two improvements centered on glafic's native amoeba (simplex) optimizer:
+V0.6.1
 
-- glade -> glafic export: when a .dat has any {lo,hi}, the exported .input is now optimize-ready instead of findimg-only -- a start_setopt matrix (one 1-flag per {lo,hi}), an optimize command, a readobs_point constraint file and a parprior range file, plus the glafic-required end_startup (which the old export omitted, so its output never actually ran).
-  - Parameter mapping: braces -> setopt flag + parprior range (param_no 1 = z, 2..8 = p1..p7, linear bounds); source_x/source_y braces -> the point opt row; hubble braces -> hvary + range hubble.
-  - Shared user variables (one {lo,hi} variable referenced by several components) are exported faithfully as a SINGLE search dimension via glafic's `match` directive (match lens i j ii jj 1.0 0.0 -- a hard 1:1 tie, no chi2 term), so glafic keeps the tied parameters exactly equal during the fit (verified against the binary: the free-dimension count drops and the tied values stay identical).
-  - Observation constraints use glafic's readobs_point format (the glafic binary cannot read the old start_obs wrapper), converted to glafic's lens frame with GLADE's obs_x_flip + center_offset convention; magnifications are written as |mu| with the sign carried in the parity column.
-  - The `to-glafic` CLI and the WebUI export were updated together (consistent in-model filename references; model + obs + prior all written).
+- New one-shot updater update.sh: pulls from GitHub and refreshes an existing
+  installation in place, no reinstall needed; it can also add GPU support on
+  its own.
+- Clave now exports a legal glade .dat, and its canvas follows glafic's
+  position-angle convention (ellipses used to be drawn 90 degrees off).
+- bootstrap checks the Python version and can install PyTorch for you.
 
-- The WebUI "Glafic" backend now runs glafic's native amoeba (optimize) instead of GLADE's Differential Evolution:
-  - glade .dat selections are converted to temp glafic files (model/obs/prior) in the job dir, then optimized; GLADE's DE/MCMC-only variables (DE_*, MCMC_*, ...) do not apply to amoeba and are naturally dropped.
-  - native glafic .input selections run directly (the .input plus the files it loads are staged into the job dir, so glafic outputs no longer pollute InputFiles/); a mixed glade+glafic selection gives a clear message instead of a low-level parse error.
-  - results parse glafic's chi^2 + predicted images and reuse the standard triptych; a non-zero glafic exit code is reported as a failed run.
-  - 5 new translate/export tests; end-to-end verified against the real glafic binary. A multi-agent adversarial review confirmed and fixed 6 issues in this change (the shared-variable tie, the broken CLI bundle, the swallowed non-zero exit, the confusing mixed-selection error, and native-run output placement).
+
+V0.6.0-GREY
+
+- Two complete user manuals in English and Chinese (manual/), written for
+  physics undergraduates outside the lensing field.
+- Fixed Clave's pow / pert / gaupot dialogs, whose fields did not match the
+  engine's convention.
+
+
+V0.6.0
+
+- Rhongomyniad gained the last three lens models: all 27 of glafic's models now
+  run on the GPU (multi-plane excepted).
+- Clave joined the repository as the WebUI's third tab.
+- import glade works from any script.
+- WebUI: dark/light themes, an English/Chinese toggle, and right-click
+  copy/paste in the file tree.
+
+
+V0.5.3
+
+- Parameters and bounds in a .dat can be arithmetic expressions that reference
+  the observed image positions, e.g. {img1_x-0.075, img1_x+0.075}.
+
+
+V0.5.2
+
+- The WebUI's Glafic backend now runs glafic's native amoeba.
+- An exported .input is a complete, optimize-ready file (it used to only find
+  images).
+
 
 V0.5.1
 
-- Repository cleanup: internal development files were removed from version control (git rm --cached + .gitignore; local files untouched): 4 glafic upstream-issue drafts/debug notes, the GPU-MCMC exploration report (its findings live in the V0.5.0 changelog), the exploration-phase dev scripts tools/MCMC_GPU.py / tools/mcmc_gpu_v_2.py, a stray "glafic_optimize copy.py", and the deprecated pre-V0.4 web/ UI (superseded by webui/). Kept: the source/ image/animation assets (material for the future WebUI), the legacy CLI entry points referenced by the bootstrap scripts, the documented tools, and the frozen legacy/ archive.
+- Repository cleanup: internal development notes and the deprecated old web/ UI
+  were removed from version control.
 
-V0.5.0 - Rhongomyniad major update (consolidates the unreleased V0.4.6 / V0.4.7 / V0.4.8)
 
-The Rhongomyniad PyTorch/CUDA GPU engine takes its first real version name since the V0.3.0 beta. Highlights (see Update.txt for the full per-stage details):
-- Full GPU/CPU behaviour parity: the extended-source (FITS) pipeline runs on the GPU; 15 new GPU lens models (every deflector except the file-based 'gals', plus all 5 extended-source profiles); all 24 kernels accept per-candidate tensor parameters; cross-verified against scipy-exact references and a glafic TOL_ROMBERG_JHK=1e-8 rebuild (the GPU quadrature is more accurate than glafic's Romberg Sersic).
-- Generalized batched GPU: ANY optimizable lens model is now evaluated whole-DE-population batched (a free 20-dim main-lens fit drops from ~21 s to ~0.86 s per generation, ~27x); optimizable source positions supported; pure point-mass configs keep bit-identical same-seed DE trajectories on the legacy pipeline.
-- gpu_precision = 64 / 48 / 32: mixed-precision mode 48 (fp32 deflection fields + fp64 Newton refine) delivers fp32 speed at fp64 accuracy (loss parity 3e-15) and is the recommended setting for Schramm-heavy models; precision-aware chunk defaults; verified via scipy back-projection and glafic calcimage lens-equation residuals (tools/verify_gpu_precision.py).
-- MCMC-GPU rail: batched CUDA likelihood (emcee vectorize=True) with tiered auto-walker tuning and prior-box-first evaluation.
-- .dat format: user-defined shared variables ({lo,hi} variable = ONE shared search dimension across components), the parity-insensitive abs_mag magnification convention (default True; |mu| chi2 and |mu| triptych panel), Nl/Ns component classification suffixes, and the gpu_precision/abs_mag keys.
-- Hardening from multi-agent adversarial reviews (4 major findings fixed) and a test suite grown to 134 tests.
+V0.5.0-Rhongomyniad
+
+- GPU and CPU behaviour brought in line: the extended-source pipeline runs on
+  the GPU, plus 15 new GPU lens models.
+- Batched GPU generalised to any optimizable model - a free main-lens fit went
+  from 21 s to 0.86 s per generation.
+- New gpu_precision mixed-precision mode (48 recommended: fp32 speed at fp64
+  accuracy).
+- New in .dat: user-defined shared variables, the abs_mag magnification
+  convention, and Nl / Ns classification suffixes.
+
 
 V0.4.5
 
-- Added macOS deployment support (Apple Silicon and Intel).
-  ⚠️ IMPORTANT: the macOS support in this release has NOT yet been compiled or run on a real Mac; it was only verified on Linux to not break existing behavior. On first use on a Mac, rely on the `import glafic` self-check at the end of bootstrap_macos.sh, and please report any build/link issues so the Makefile can be tuned.
-  - New one-click installer bootstrap_macos.sh: installs cfitsio / fftw / gsl via Homebrew (no source build), auto-adapts to Apple Silicon (/opt/homebrew) and Intel (/usr/local) via brew --prefix, writes a macOS glafic Makefile (cc + -bundle -undefined dynamic_lookup, no libpython link, no OpenMP), builds the glafic binary and Python extension, sets up the venv / installs deps, registers the .pth, and generates env.sh / run_glade.sh / run_webui.sh.
-  - DE and MCMC multiprocessing is now platform-aware (new core/parallel.py): Linux stays on fork (byte-identical behavior) and macOS switches to spawn -- forking after the Accelerate BLAS and glafic extension are loaded triggers macOS's fork-safety abort. Because the optimization objective / likelihood objects are already picklable and rebuild the glafic engine lazily per worker, spawn is result-identical to fork; DE uses a fixed seed with updating=deferred and emcee's RNG lives in the parent, so parallel results are unchanged. DE_WORKERS / MCMC_WORKERS (-1 = all cores) are honored as before.
-  - WebUI job execution gained a macOS branch: on macOS it opens a real Terminal.app window to run the job (matching the Linux gnome-terminal experience); the Linux path is untouched.
-- No impact on Linux: the core test suite passes 81/81 and Linux multiprocessing remains fork; all macOS-specific branches are isolated behind a platform check.
-- GPU is optional on macOS: with no CUDA it falls back to CPU (no crash); Apple Metal / MPS is not yet wired up.
+- macOS installer and a platform-aware multiprocessing layer; Linux behaviour
+  unchanged. Note: never compiled or run on a real Mac.
 
 
 V0.4.4
 
-- Added extended-source (FITS image) fitting: a .dat can now reference an observed FITS image and several external file addresses (extended_file / extend_mask_file / noise_file / constraint_file / prior_file), letting glafic fit extended sources (Sersic etc.) pixel-by-pixel on the CPU; the extended-source optimization path is auto-detected and switched to at run time.
-  - Added five extended-source component types extsersic / extgauss / exttophat / extmoffat / extjaffe (category=extend, CPU/glafic-only); the tuple z is the source redshift and the params are (norm, x, y, e, pa, size, index), each mapping to a glafic set_extend keyword.
-  - In extend mode glafic solves the SN point-source position internally, so source_x/source_y are no longer outer DE dimensions; point-source constraints may be given either as a glafic-native constraint_file (full fidelity) or as glade obs arrays (converted at build time to a temporary glafic constraint file).
-  - Added a weightable per-component loss: the bundled glafic C engine gained chi2tot_each(), which splits the total chi2 into 8 components (position, flux, time-delay, point-param prior, extended pixel, extended-param prior, lens+map prior, range penalty), exposed all the way to Python via c2calc_each; new .dat weight keys W_POS / W_FLUX / W_TD / W_EXT / W_PRIOR (all default 1.0, in which case the loss equals glafic's native c2calc exactly).
-  - Extended-source fitting now supports MCMC (mcmc and de+mcmc modes) with likelihood -0.5 x weighted c2calc loss, consistent with the DE result; it honors MCMC_WORKERS via a fork-based CPU process pool and adds an initial-walker feasibility check: if every walker lands at zero likelihood it raises an actionable error (use de+mcmc or narrow the ranges), and otherwise infeasible walkers are jittered/replaced. Note: extend MCMC is slow (one glafic call per walker per step) -- use a modest MCMC_NSTEPS.
-  - Added an extended-source result triptych (observed / best-fit model / residual) with optional critical-curve and image-position overlays; degrades to a model-only single panel when the observed FITS is unavailable.
-  - Added independent verification verify_extend: it re-solves with the standalone glafic binary (start_setopt + c2calc + findimg) and compares against glade's summed c2calc (warns if the relative difference is >5%), plus an engine-independent scipy source-plane reference check; gated by glafic_verified.
-  - Extended-source fitting is CPU-only for now: selecting a GPU backend for an extend config is clearly rejected (validate() emits gpu_unsupported).
-- Added a graded missing-image penalty missing_img_penalty (default 0.0 = the historical hard-reject): when a candidate forms fewer images than observed it is no longer discarded but scored on its available-image / extended-pixel chi2 plus (n_obs - n_pred) x penalty; it applies consistently across the point, batched-GPU, and extend paths (the upper-case alias MISSING_IMG_PENALTY is also accepted).
-- The WebUI and the translate/import path gained extended-source support:
-  - The template tree adds an Extend Source component category (the five extend models, using source_z and noting that extended_file is required), enables the previously disabled Extend_images obs-data snippet, adds a DE-Extend (CPU) algorithm template (exposing the five c2calc weights, missing_img_penalty, glafic_verified, etc.), and adds missing_img_penalty to the DE-CPU / DE-GPU snippets.
-  - The run-check confirm dialog now recognizes extend configs (reports mode 'extend' and the correct dimension count); an extend run produces the result.png triptych, iteration frames, a best_params.txt with the 8 chi2 components, MCMC plots/summary, and an independent-verification block.
-  - glafic -> glade import now also parses python driver scripts (import glafic; glafic.*(...)): a script with set_extend / readobs_extend imports into a full extend-mode .dat (deflectors plus extsersic/extgauss components, file paths reduced to basenames, optimizable params rendered as degenerate {v, v} bounds, and set_secondary hvary 1 making hubble an optimizable bounds).
-- Added an optimizable Hubble constant: when hubble/H0 is given as {lo, hi} bounds (e.g. time-delay cosmography) it becomes a DE dimension and is reported in the fitted results.
-- Under-the-hood refactor (behavior unchanged): extracted a shared point_source_loss() scoring function used identically by the CPU, batched-GPU, and MCMC paths; matching gained assign_images() (Hungarian match supporting n_pred <= n_obs) so the missing-image penalty behaves the same on every path; the new c2calc_each C change is purely additive and alters no existing function signature or behavior.
-- Added test suite core/tests/test_extend.py (22 tests, all passing) covering extended-source / FITS fitting end-to-end (schema registration, extend-mode validation, dimension routing, the weighted loss and its parity with c2calc, point-constraint-file read/write, python-script import, the graded missing-image penalty, and live glafic-engine checks); test_optimize.py adds 3 point-path missing-penalty tests.
+- Extended-source (FITS) fitting: Sersic and friends fitted pixel by pixel on
+  the CPU, with the chi2 split into eight weightable components, an
+  optimizable hubble, and MCMC support.
+- New missing_img_penalty (default 0 = the old hard reject): set it positive
+  and a candidate forming too few images is scored with a graded penalty
+  instead of being discarded.
 
 
 V0.4.3
 
-- Synced the bundled glafic to upstream v2.1.14 (was v2.1.10), absorbing all four upstream releases:
-  - 2.1.11: fixed a typo in the crline (straight critical line, model #24) y-deflection.
-  - 2.1.12 / 2.1.13: the azimuthal kappa-average integral switched from adaptive Romberg to Gauss-Kronrod (gsl_qgaus2), more robust (affects kapparad/kappacum etc., which GLADE does not use directly).
-  - 2.1.13: a new relrange (relative-range) prior for parprior.
-  - 2.1.14: a new acnfw lens model (approximate cored-NFW via a CSE series), with a new file app_cnfw.c.
-- Preserved all of GLADE's local glafic modifications:
-  - The King (1962) lens model -- because upstream's acnfw took model number 26, King was renumbered to model number 27 (still selected by the name "king", so input files and core/ need no change).
-  - TOL_ROMBERG_JHK kept at 1.0e-5 (upstream is 5.0e-4).
-  - The vendored-dependency build (app_cnfw.o added to both the Makefile and bootstrap_linux.sh).
-- Verification: the rebuilt binary, static library, and python module all build cleanly; the King model produces bit-identical results before and after the upgrade via both the CPU binary and the python interface (point_solve); acnfw solves correctly; King and acnfw coexist without collision.
-- While syncing, found and reported two upstream glafic bugs (unrelated to GLADE and not triggered by it): an extended-source-optimize segfault when a prior rejects the initial model (oguri/glafic2#4), and the relrange psf prior reading uninitialized variables (oguri/glafic2#5). See glafic_relrange_psf_bug_report.md and glafic_upstream_issue_draft.md.
+- The bundled glafic was synced to upstream v2.1.14, keeping GLADE's King model
+  and its tightened Romberg tolerance (TOL_ROMBERG_JHK = 1e-5, upstream 5e-4).
 
 
 V0.4.2
 
-- The GPU result figure now uses the batched solver's images (the same engine that drove the optimization) instead of re-rendering with glafic, so a GPU run's figure matches exactly what the optimizer saw.
-- New parameter glafic_verified (default True): after each run, independently invoke the glafic binary on the best-fit model and compare its loss/images to the optimizer's. This is purely a check; it never affects the result figure and the run always completes, only warning when the discrepancy is large. Set it to False to disable.
-- Added a scipy-exact reference verification (ground truth): independent analysis confirmed Rhongomyniad (GPU) Sersic deflection matches a scipy@1e-12 integral to about 1e-9 arcsec, while glafic's Sersic is Romberg-tolerance-limited (TOL_ROMBERG_JHK, kept at 1e-5 here: fast but not accurate enough at roughly micro-arcsec to milli-arcsec scales). Verification now reports both the glafic binary (informational) and the scipy-exact reference (run-engine Sersic deflection error plus source-plane self-consistency). Saved results now use 10 significant figures.
+- The GPU result figure now uses the optimizer's own images, and every run is
+  independently verified against glafic and a scipy-exact reference.
 
 
 V0.4.1
 
-- GPU batching: DE-GPU and GPU MCMC now solve each whole population/generation in one CUDA batch, matching the legacy batched behavior.
-- Added MCMC workflows:
-  - The FindImage sidebar now has a fourth option, MCMC, for direct MCMC fitting without DE; priors are the parameter {lower, upper} bounds, mass-like parameters are sampled in log10 space, and corner plots do not show a DE red line.
-  - On CPU/GPU, setting MCMC_ENABLED = True runs DE first and then MCMC seeded around the DE best fit; corner plots overlay the DE red line and the behavior is close to legacy. DE and MCMC share the same parameter space.
-  - Removed MCMC_CUSTOM_RANGE / MCMC_SEARCH_RADIUS / MCMC_LOG_M_MIN / MCMC_LOG_M_MAX; MCMC priors are always the DE {lower, upper} bounds. Old .dat files containing these keys still load with warnings.
-  - Output now includes corner plots, trace plots, posterior percentiles, and direct display in the WebUI result area; the Template panel now includes MCMC-GeneralConfig.
-- Cleaned up a legacy runaway-process hazard.
-- Reverted the glafic constant for speed: TOL_ROMBERG_JHK 1.0e-8 -> 1.0e-5.
+- Batched GPU solving, and MCMC modes (standalone or seeded from DE) with
+  priors unified to the parameter bounds.
 
 
-V0.4.0 - ReUnit Major Update
+V0.4.0 - ReUnit
 
-- Core refactor: the previously scattered and duplicated Differential Evolution optimization and plotting code in legacy/ was extracted into a unified, backend-agnostic core/ module. legacy/ remains as a historical archive, while new code no longer depends on it.
-  - core/optimize: a single DE optimizer can drive glafic (CPU) or Rhongomyniad (GPU); main lenses and substructures (point-mass / NFW / King / p-jaffe and more) can be composed and optimized together.
-  - core/plot: unified triptych, critical-curve, and iteration-frame plotting.
-  - core/format: a new .dat configuration format and parser.
-  - core/translate: bidirectional glafic <-> GLADE translation scripts, including a CLI.
-- New .dat configuration format: close to the legacy inline style, with {lower, upper} marking optimizable dimensions (bare values are locked) and $float / $int as fill-in placeholders; mass-like parameters are searched in log10 space. Multiple files merge by section, component indices are globally renumbered, and missing basic values fall back to defaults with confirmation.
-- Fully rewritten WebUI (webui/; old web/ deprecated): top-level FindImage and Editor pages; FindImage selects CPU / GPU / Glafic plus one or more .dat files, opens a real terminal for each run, and streams output back through SSE into independent job directories to solve concurrency issues. The Editor is VSCode-like with a 50px icon rail, draggable sidebar, Monaco multi-tab editor, save/delete controls, Explorer management for InputFiles, import/export translation, and Template insertion at the cursor.
-- glafic <-> GLADE translation: import converts optimization-matrix parameters marked as 1 into {v, v} bounds for manual adjustment; export writes representative values for bounds (geometric mean for mass-like parameters) and separates observation/model data.
-- Fixes: center_offset_x in the DE objective now follows obs_x_flip so it stays in the same coordinate system as observations, fixing global predicted-image offsets and stuck losses; glafic TOL_ROMBERG_JHK is set to 1.0e-5 as a speed/accuracy compromise.
+- Refactor: the optimization and plotting code scattered across legacy/ was
+  unified into core/, so one DE drives both the CPU and GPU backends.
+- New .dat configuration format ({lower, upper} marks an optimizable
+  dimension) and two-way glafic <-> GLADE translation.
+- WebUI rewritten: FindImage and Editor pages, a real terminal, Monaco editor.
 
 
-V0.3.0 - Rhongomyniad Beta version
+V0.3.0 - Rhongomyniad beta
 
-Note: this version was still experimental and had many known issues to fix.
-
-- Added the Rhongomyniad component, giving GLADE its first GPU-accelerated path.
-- Added the glafic_verify tool for independent verification with glafic.
-- Added the Clave visualization calculator.
-- Adjusted several key glafic constants for more precise glafic calculations:
-  - TOL_ROMBERG_JHK 5.0e-4 -> 1.0e-8
-  - TOL_ROMBERG_NFW 3.0e-4 -> 1.0e-7
+- Added the Rhongomyniad GPU path, the glafic verification tool and the Clave
+  visual calculator.
 
 
 V0.2.2
 
-- Added this changelog.
-- Added one-click conversion of current parameter settings to glafic input file format.
-- Redesigned the observation data editor for consistency with the lens-file editor and direct file import.
-- Made the sidebar resizable by drag handle.
-- Made the "None" model output format consistent with the other models.
-- Fixed concurrency issues in WebUI mode.
+- Added this changelog, glafic input export and a reworked observation editor;
+  fixed WebUI concurrency issues.
 
 
-V0.2.0 - WebUI Major Update
+V0.2.0
 
-- Added the WebUI for convenient parameter editing and model execution.
+- Added the WebUI for editing parameters and running models in a browser.
 
 
-V0.1.0 - Prototype
+V0.1.0
 
-- Combined glafic with Differential Evolution in the initial prototype.
+- Prototype: glafic plus Differential Evolution.

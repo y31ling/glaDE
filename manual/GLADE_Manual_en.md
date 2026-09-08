@@ -1,6 +1,6 @@
 # GLADE User Manual
 
-**Version V0.8.0-Crave · for the local Linux/WSL2 installation · 2026-09**
+**Version V0.8.1 · for the local Linux/WSL2 installation · 2026-09**
 
 GLADE (*Gravitational Lensing Analysis and Differential Evolution*) is a workbench for
 strong-gravitational-lens modelling. It wraps a modified build of Masamune Oguri's
@@ -15,10 +15,9 @@ gravitational lensing is; every more specialised term (MCMC, corner plot, critic
 curve, χ², parity, …) is explained where it first matters and in the Glossary
 (Appendix A).
 
-> **Scope note.** This manual documents the **local V0.6.0 tree running under WSL2**
-> (Windows Subsystem for Linux). A few in-repo documents (the Rhongomyniad README,
-> `core/SPEC.md` §6) still describe V0.5.0 behaviour; where they disagree with this
-> manual, this manual reflects the actual V0.6.0 code.
+> **Scope note.** This manual documents the local V0.8.1 tree running under WSL2
+> (Windows Subsystem for Linux). Where an in-repo document lags behind the code,
+> this manual wins.
 
 ---
 
@@ -130,7 +129,7 @@ Other Linux distributions work if you install the equivalents of the apt package
   WSL is needed; just install a CUDA-build PyTorch wheel inside the venv).
 - VRAM: the batched GPU optimizer's memory use scales with the population chunk size;
   the defaults fit comfortably in ~6 GB for typical configurations, and the chunk size
-  is tunable via `GLADE_GPU_CHUNK` (§7.3).
+  is tunable via the `chunk_size` key (§7.3).
 
 ## 2.4 Disk and time expectations
 
@@ -1067,6 +1066,7 @@ per image), `obs_parity_list` (default 0).
 | key | default | meaning |
 |---|---|---|
 | `gpu_precision` | 64 | batched-GPU float precision: `64` = fp64 everywhere; `48` = mixed (fp32 deflection fields + fp64 Newton refine — **recommended**, fp32 speed at fp64 accuracy); `32` = fp32 everywhere (fast but noisy near critical curves). Ignored by CPU runs and by the extended-source batched path (always fp64). Any other value is a validation error. |
+| `chunk_size` | auto | candidates evaluated per CUDA pass on the batched GPU path (aliases `CHUNK_SIZE` / `gpu_chunk` / `GPU_CHUNK` / `GPU_CHUNK_SIZE`). Precedence: this key > the `GLADE_GPU_CHUNK` environment variable > the automatic 32/128 heuristic. Pure batching — it never changes a loss value. Lower it if you run out of VRAM; since V0.8.1 an OOM halves it and retries the same candidates. |
 
 **Output / verification**
 
@@ -1318,14 +1318,17 @@ fast path.
   refinement and magnifications; measured indistinguishable from fp64 (losses agree
   to ~3 × 10⁻¹⁵) at ~2.7× the speed; 32 = fp32 everywhere — fine for exploration, but
   near-critical candidates can show relative loss noise up to ~10⁻⁴–5 × 10⁻².
-- **`GLADE_GPU_CHUNK`** (environment variable): candidates per CUDA pass in the
-  generalized mode. Default 32 (Schramm-heavy models: nfw/king/sers/hern/pow/gnfw/
-  tnfw/ein) or 128 (cheap models), doubled at fp32 field precision. Raise for ~10 %
-  more speed if you have VRAM headroom; **lower it if you hit CUDA out-of-memory**.
-- ⚠️ A batched-GPU failure (e.g. OOM) does **not** stop the run: the whole population
-  scores 10¹⁵ and DE keeps "running" without optimizing. The only signal is a single
-  `[warn] batched GPU objective failed …` line — if your loss sits at 1e15, read the
-  log.
+- **`chunk_size`** (a `.dat` key since V0.8.1) / **`GLADE_GPU_CHUNK`** (environment
+  variable): candidates per CUDA pass in the generalized mode. Default 32
+  (Schramm-heavy models: nfw/king/sers/hern/pow/gnfw/tnfw/ein) or 128 (cheap
+  models), doubled at fp32 field precision. Raise for ~10 % more speed if you have
+  VRAM headroom, lower it if you run out. The `.dat` key wins over the variable.
+- ⚠️ Since V0.8.1 a CUDA out-of-memory halves the batch and retries the same
+  candidates (logged as `[warn] CUDA OOM …`), and only three consecutive
+  whole-population failures abort the run. **V0.8.0 and earlier** had no such
+  guard: the whole population scored 10¹⁵, DE early-stopped on that flat
+  landscape and the run reported a random point — on those versions, if your loss
+  sits at 1e15, read the log for `[warn] batched GPU objective failed …`.
 - GPU runs are always single-process (`DE_WORKERS` ignored).
 
 ### 7.3.3 The Glafic rail (amoeba)
@@ -2201,9 +2204,9 @@ tables), `ULIM_JHK 1.0e-8` (integral lower cutoff).
 | 0.7.2 | three-stage `auto_check` gating (role gate + two loss gates); `mag_trend_coef` |
 | 0.7.3 | conditional central-image rule (`center_image_ignore` / `ignore_center_mag` / `ignore_global_mag`); strict `auto_check = 2` gates; `fine_tuning` mode 2 (solo round 2 per substructure); Clave resolution settings (⚙) |
 | 0.8.0 "Crave" | **custom cost functions** — `###### Loss` blocks, the preset registry, the Settings › Cost Function page, the `glade.set_loss` family, the `fine_tuning` 5-tuple; **resumable MCMC** (`mcmc_chain.h5`), `MCMC_MOVES`, `MCMC_INIT_COV`, the auto-sized init ball, tau/ESS diagnostics |
+| 0.8.1 | GPU out-of-memory recovery and the `chunk_size` key; `CMAES_STOP_AT_LOSS`; overhauled Editor templates |
 
-Full changelogs: `Update.txt` (Chinese) and `update_en.txt` (English; its V0.6.0
-entry is a condensed back-fill).
+Full changelogs: `Update.txt` (Chinese) and `update_en.txt` (English).
 
 ## Appendix C — glafic, license & citations
 
@@ -2255,5 +2258,5 @@ their own citation requests if used prominently.
 
 ---
 
-*GLADE manual · V0.6.0 · generated 2026-07 · English edition (中文版:
+*GLADE manual · V0.8.1 · generated 2026-09 · English edition (中文版:
 `GLADE_Manual_zh.md`)*

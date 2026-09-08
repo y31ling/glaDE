@@ -14,7 +14,7 @@ calls `calcimage`, `point_solve`, `findimg`). Optimisers, MCMC, extended-
 source rendering, FITS I/O, GUI commands, etc. are out of scope — those
 belong in the `glade` wrapper that sits on top.
 
-## Supported lens models (V0.5.0)
+## Supported lens models (all 27, since V0.6.0)
 
 | glafic name | Mechanism | Module |
 |-------------|-----------|--------|
@@ -39,7 +39,9 @@ full extended-source FITS chi2 (`readobs_extend`/`c2calc_each`, glafic
 opt_extend.c port incl. the sub-pixel integration rule and the source-plane /
 image-plane point-constraint solve) live in `sources.py` + `extend.py`.
 
-Not supported: `gals` (file-based catalogue), `acnfw`, `crline`, multi-plane.
+Since V0.6.0 the last three models — `crline`, `acnfw` (CSE-approximated cored
+NFW) and `gals` (external galaxy catalogue) — are implemented too, so all 27 of
+glafic's lens models run on the GPU. Not supported: multi-plane lensing.
 
 ## API surface
 
@@ -90,16 +92,19 @@ Observed on 6 scenarios (SIE+shear, pointmass, nfwpot, nfw, king, jaffe):
 * **`king`**: smooth kernel ⇒ matches glafic to ≲ 2×10⁻⁵ relative, image
   positions to < 10⁻⁷ arcsec.
 
-* **`nfw`** (and by extension the other future log-singular Schramm models
-  `gnfw`, `ein`, `sers`, etc.): matches glafic to ~5×10⁻⁴ relative on
-  α/κ/γ, image positions to ~5×10⁻⁴ arcsec. **This is glafic's own
-  integration tolerance**, not ours: glafic computes the Schramm integrals
-  with GSL Romberg at `TOL_ROMBERG_JHK = 5e-4` (see `glafic.h:370`).
-  Rhongomyniad uses 128-point Gauss-Legendre with a log-u substitution, and
-  is ~50× more accurate than glafic when benchmarked against
+* **`nfw`** (and the other log-singular Schramm models `gnfw`, `ein`,
+  `sers`, etc.): matches glafic to ~5×10⁻⁴ relative on α/κ/γ, image
+  positions to ~5×10⁻⁴ arcsec. **That figure is glafic's own integration
+  tolerance**, not ours — but it is *upstream* glafic's: upstream runs the
+  Schramm Romberg integrals at `TOL_ROMBERG_JHK = 5e-4`, while GLADE's
+  bundled glafic tightens it to `1.0e-5` (`glafic2/glafic.h:375`), so
+  against this build the two should agree more closely than quoted here.
+  Re-run the comparison below before quoting a number. Rhongomyniad uses
+  256-point Gauss-Legendre with a log-u substitution and is ~50× more
+  accurate than upstream-tolerance glafic when benchmarked against
   `scipy.integrate.quad` at `epsrel=1e-12`. Net effect: for NFW-like
   profiles, **Rhongomyniad is closer to the true continuous answer than
-  glafic is**.
+  upstream glafic is**.
 
 Run the comparison locally with:
 
@@ -133,7 +138,7 @@ python tests/compare_glafic.py --mode rh \
   (when it routes through two SIEs), and any future elliptical-density
   model. We compute the linear-u and log-u quadratures in parallel and
   blend per-sample with `torch.where(uu > 0.1, lin, log)`, exactly matching
-  glafic's decision rule. 128 nodes × 2 rules × #query-points is still
+  glafic's decision rule. 256 nodes × 2 rules × #query-points is still
   dwarfed by the corner evaluation cost on most workloads.
 
 * **Cosmology.** Angular-diameter distances are computed with

@@ -1,6 +1,6 @@
 # GLADE 用户手册
 
-**版本 V0.8.0-Crave · 面向 Linux/WSL2 本地安装 · 2026-09**
+**版本 V0.8.1 · 面向 Linux/WSL2 本地安装 · 2026-09**
 
 GLADE（*Gravitational Lensing Analysis and Differential Evolution*，引力透镜分析
 与差分进化）是一个强引力透镜建模工作台。它以本地修改版的 **glafic 2**（Masamune
@@ -12,10 +12,8 @@ Oguri 著）作为 CPU 参考引擎，配备 GPU 透镜引擎 **Rhongomyniad**�
 什么是引力透镜；所有更专门的术语（MCMC、角图、临界线、χ²、宇称……）会在首次出现
 的地方解释，并汇总在术语表（附录 A）中。
 
-> **适用范围说明。** 本手册描述的是 **WSL2（Windows 的 Linux 子系统）下的本地
-> V0.6.0 代码树**。仓库中个别文档（Rhongomyniad 的 README、`core/SPEC.md` §6）
-> 仍停留在 V0.5.0 的描述；凡与本手册冲突之处，以本手册（即 V0.6.0 实际代码
-> 行为）为准。
+> **适用范围说明。** 本手册描述的是 WSL2（Windows 的 Linux 子系统）下的本地
+> V0.8.1 代码树。仓库中个别文档滞后于代码时，以本手册为准。
 
 ---
 
@@ -116,7 +114,7 @@ Oguri 著）作为 CPU 参考引擎，配备 GPU 透镜引擎 **Rhongomyniad**�
 - WSL2 下 CUDA 通过 Windows 的 NVIDIA 驱动透传（WSL 里不需要装驱动；只要在
   venv 里装 CUDA 版 PyTorch wheel）。
 - 显存：批量 GPU 优化器的内存随种群分块大小变化；默认设置在典型配置下 ~6 GB
-  以内即可容纳，分块大小可用 `GLADE_GPU_CHUNK` 调节（§7.3）。
+  以内即可容纳，分块大小可用 `.dat` 键 `chunk_size` 调节（§7.3）。
 
 ## 2.4 磁盘与时间开销
 
@@ -963,6 +961,7 @@ lint）看到的数字完全相同。
 | 键 | 默认值 | 含义 |
 |---|---|---|
 | `gpu_precision` | 64 | 批量 GPU 的浮点精度：`64` = 全程 fp64；`48` = 混合（偏折场用 fp32 + 牛顿修正用 fp64——**推荐**，fp32 的速度、fp64 的精度）；`32` = 全程 fp32（快，但临界线附近有噪声）。CPU 运行和延展源批量路径（恒为 fp64）不受此键影响。其他值是校验错误。 |
+| `chunk_size` | 自动 | 批量 GPU 每次 CUDA 调用求值的候选数（别名 `CHUNK_SIZE` / `gpu_chunk` / `GPU_CHUNK` / `GPU_CHUNK_SIZE`）。优先级：本键 > 环境变量 `GLADE_GPU_CHUNK` > 自动的 32/128 启发值。纯粹是分批方式，不改变任何损失值。显存不足时调小——V0.8.1 起遇到 OOM 会自动减半并重试同一批候选。 |
 
 **输出 / 验证**
 
@@ -1186,13 +1185,15 @@ GPU 求值——结果正确，但通常不比 CPU 池快，此时建议改用 C
   昂贵的偏折场阶段用 fp32、牛顿修正和放大率用 fp64；实测与 fp64 无法区分
   （损失一致到 ~3 × 10⁻¹⁵），速度约 2.7 倍；32 = 全程 fp32——探索够用，但临界
   线附近候选的损失相对噪声可达 ~10⁻⁴–5 × 10⁻²。
-- **`GLADE_GPU_CHUNK`**（环境变量）：广义模式下每次 CUDA 调用的候选数。默认
-  32（Schramm 积分重的模型：nfw/king/sers/hern/pow/gnfw/tnfw/ein）或 128
-  （轻量模型），偏折场为 fp32 时翻倍。显存富余时调大能再快 ~10 %；**CUDA 内存
-  不足（OOM）时调小它**。
-- ⚠️ 批量 GPU 失败（比如 OOM）**不会终止运行**：整个种群得 10¹⁵ 分，DE 表面上
-  继续"跑"，实际什么都没优化。唯一的信号是一行
-  `[warn] batched GPU objective failed …`——损失一直停在 1e15 时先读日志。
+- **`chunk_size`**（`.dat` 键，V0.8.1 起）／**`GLADE_GPU_CHUNK`**（环境变量）：
+  广义模式下每次 CUDA 调用的候选数。默认 32（Schramm 积分重的模型：
+  nfw/king/sers/hern/pow/gnfw/tnfw/ein）或 128（轻量模型），偏折场为 fp32 时
+  翻倍。显存富余时调大能再快 ~10 %；显存不足时调小。`.dat` 键优先于环境变量。
+- ⚠️ V0.8.1 起，CUDA 显存不足会把批减半并重试同一批候选（日志里是
+  `[warn] CUDA OOM …`），连续三代整个种群失败才中止运行。**V0.8.0 及更早**没有
+  这层保护：整个种群得 10¹⁵ 分、DE 在这片平地上早停，最后报告一个随机点——
+  在旧版本上损失一直停在 1e15 时，先读日志找
+  `[warn] batched GPU objective failed …`。
 - GPU 运行永远是单进程（`DE_WORKERS` 被忽略）。
 
 ### 7.3.3 Glafic 按钮（amoeba）
@@ -1964,9 +1965,9 @@ GPU 交叉验证用过的标准流程：改成 `1.0e-8`，`make python`，跑
 | 0.7.2 | `auto_check` 三级门限（角色门限 + 双损失门限）；`mag_trend_coef` |
 | 0.7.3 | 中心像条件规则（`center_image_ignore` / `ignore_center_mag` / `ignore_global_mag`）；`auto_check = 2` 严格门限；`fine_tuning` mode 2（逐子结构单独第 2 轮）；Clave 分辨率设置（⚙） |
 | 0.8.0 "Crave" | **自定义损失函数**——`###### Loss` 块、预设注册表、设置 › 损失函数页、`glade.set_loss` 系列、`fine_tuning` 5 元组；**MCMC 断点续跑**（`mcmc_chain.h5`）、`MCMC_MOVES`、`MCMC_INIT_COV`、自动初始球、tau/ESS 诊断 |
+| 0.8.1 | GPU 显存不足自动恢复与 `chunk_size` 键；`CMAES_STOP_AT_LOSS`；编辑器模板翻新 |
 
-完整更新日志：`Update.txt`（中文）和 `update_en.txt`（英文；其 V0.6.0 条目为
-浓缩回填）。
+完整更新日志：`Update.txt`（中文）和 `update_en.txt`（英文）。
 
 ## 附录 C —— glafic、许可证与引用
 
@@ -2016,5 +2017,5 @@ GLADE 本身采用 MIT 许可证；emcee、corner、scipy/numpy/astropy/matplotl
 
 ---
 
-*GLADE 手册 · V0.6.0 · 2026-07 生成 · 中文版（English edition:
+*GLADE 手册 · V0.8.1 · 2026-09 生成 · 中文版（English edition:
 `GLADE_Manual_en.md`）*
