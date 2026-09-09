@@ -178,6 +178,10 @@ DE_POPSIZE = $int           # population multiplier, e.g. 64
 DE_SEED = $int              # e.g. 42
 EARLY_STOPPING = True
 EARLY_STOP_PATIENCE = $int  # e.g. 30
+# Iteration_autosave = $int # checkpoint the optimizer + write provisional
+                            # results every N generations; omit = 4x per run,
+                            # 0 = only at the end. Re-running the same command
+                            # into the same run directory resumes it exactly.
 """
 
 _VERIFY = """glafic_verified = True      # after the run, independently re-run the glafic binary
@@ -267,6 +271,10 @@ DE_POPSIZE = $int           # population multiplier, e.g. 32
 DE_SEED = $int              # e.g. 42
 EARLY_STOPPING = True
 EARLY_STOP_PATIENCE = $int  # e.g. 30
+# Iteration_autosave = $int # checkpoint the optimizer + write provisional
+                            # results every N generations; omit = 4x per run,
+                            # 0 = only at the end. Re-running the same command
+                            # into the same run directory resumes it exactly.
 glafic_verified = True      # after the run, independently re-check with the glafic binary
 """
 
@@ -302,6 +310,13 @@ CMAES_KEYS = """OPTIMIZER = 'BIPOP-CMA-ES'
 # CMAES_TOLX = $float      # stop tolerance on x, relative to sigma0 (default 1e-12)
 # CMAES_SEED = $int        # RNG seed (default 42; falls back to DE_SEED)
 # CMAES_WORKERS = $int     # process pool; 1 = serial, -1 = all cores (default DE_WORKERS)
+# Iteration_autosave = $int  # checkpoint the optimizer + write provisional
+                            # results every N BASE-population generations
+                            # (N * lambda_def evaluations, so a doubled-lambda
+                            # restart keeps the same cadence); omit = 4x per
+                            # run, 0 = only at the end. Re-running the same
+                            # command into the same run directory resumes it
+                            # exactly.
 #
 # Termination on the incumbent. TOLFUN/TOLX above are Hansen's per-run criteria
 # -- they end the CURRENT restart and hand the budget to the next one. These two
@@ -338,6 +353,11 @@ JSO_KEYS = """OPTIMIZER = 'jSO'
 # JSO_PBEST_MAX = $float   # top fraction for current-to-pBest (default 0.25)
 # JSO_SEED = $int          # RNG seed (default 42; falls back to DE_SEED)
 # JSO_WORKERS = $int       # process pool; 1 = serial, -1 = all cores (default DE_WORKERS)
+# Iteration_autosave = $int  # checkpoint the optimizer + write provisional
+                            # results every N INITIAL-population generations
+                            # (N * NP_init evaluations); omit = 4x per run,
+                            # 0 = only at the end. Re-running the same command
+                            # into the same run directory resumes it exactly.
 """
 
 CMAES_CPU = ("# Algorithm: BIPOP-CMA-ES on the CPU (glafic) backend.\n"
@@ -395,8 +415,8 @@ MCMC_GENERAL = """# MCMC sampling (emcee). The box prior is ALWAYS the DE {lower
 # (The FindImage 'MCMC' / 'MCMC-GPU' modes run MCMC directly with NO DE,
 #  ignoring this flag.)
 # Every step is flushed to mcmc_chain.h5 in the run directory, so a killed run
-# loses nothing. Resuming is a CLI action -- the WebUI always opens a fresh run
-# directory -- via `runjob.py --checkpoint <that file>`, and it refuses to
+# loses nothing. Re-running the same command into the same run directory (or the
+# WebUI's Resume button) picks the chain up where it stopped, and refuses to
 # resume when the prior, backend or loss changed since it was written.
 MCMC_ENABLED = True
 MCMC_NWALKERS = $int        # e.g. 32 (auto-raised to >= 2*ndim+2). Left unset on
@@ -421,6 +441,10 @@ MCMC_PERTURBATION = $float  # walker init spread (fraction of bound width), e.g.
                             # stretch at a time, which is what dominates burn-in.
 MCMC_WORKERS = $int         # default 1; -1 = all CPU cores, only in a foreground terminal (ignored on the vectorized GPU path)
 MCMC_PROGRESS = True
+# Iteration_autosave = $int # write a provisional mcmc_summary.txt + corner and
+                            # trace figures every N steps (the chain itself is
+                            # flushed every step regardless); omit = 4x per run,
+                            # 0 = off.
 """
 
 FIGURES = """# Iteration figures. The final result triptych, the corner plot and the

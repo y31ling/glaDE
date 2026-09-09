@@ -32,6 +32,8 @@ from typing import Callable, Optional
 import numpy as np
 
 from ..format.config import GladeConfig
+from .checkpoint import (Checkpointer, light_history, objective_state,
+                         restore_objective, restore_rng, rng_state)
 from .evaluator import PopulationEvaluator
 
 IterCallback = Optional[Callable[[int, np.ndarray, float, np.ndarray], None]]
@@ -82,6 +84,14 @@ class CMAESConfig:
     atol: float = 1e-4           # absolute incumbent-improvement tolerance
     tol: float = 1e-4            # relative incumbent-improvement tolerance
 
+    def budget_for(self, n: int) -> int:
+        """Total evaluation budget for an ``n``-dimensional search."""
+        return self.maxevals if self.maxevals > 0 else 10000 * n
+
+    def base_popsize(self, n: int) -> int:
+        """lambda_def: the first run's population (restarts scale it)."""
+        return self.popsize if self.popsize > 0 else 4 + int(3 * math.log(n))
+
     @classmethod
     def from_cfg(cls, cfg: GladeConfig) -> "CMAESConfig":
         a = cfg.algorithm
@@ -116,6 +126,15 @@ class CMAESResult:
     #: why the whole search ended -- "StopAtLoss(...)", "EarlyStopping(...)",
     #: "MaxRestarts" or "Budget". Printed by the run log.
     stop_reason: str = ""
+
+
+def _plain(v):
+    """A private copy of a state value (arrays / lists are copied)."""
+    if isinstance(v, np.ndarray):
+        return v.copy()
+    if isinstance(v, list):
+        return list(v)
+    return v
 
 
 class _SingleRun:
@@ -158,6 +177,28 @@ class _SingleRun:
         self.best_hist: list[float] = []
         self.maxiter = int(100 + 50 * (n + 3) ** 2 / math.sqrt(lam))
         self.stop_reason: Optional[str] = None
+
+    # every attribute the loop mutates or reads; the rng is the shared outer
+    # generator and is restored by the caller
+    _FIELDS = ("n", "lam", "sigma0", "sigma", "m", "tolfun", "tolx_abs", "w",
+               "mu", "mueff", "cc", "cs", "c1", "cmu", "ds", "chiN", "C", "B",
+               "Dv", "invsqrtC", "ps", "pc", "counteval", "eigeneval", "gen",
+               "best_hist", "maxiter", "stop_reason")
+
+    def state_dict(self) -> dict:
+        st = {k: _plain(getattr(self, k)) for k in self._FIELDS}
+        st["hist"] = list(self.hist)
+        st["hist_maxlen"] = self.hist.maxlen
+        return st
+
+    @classmethod
+    def from_state(cls, st: dict, rng: np.random.Generator) -> "_SingleRun":
+        run = cls.__new__(cls)
+        run.rng = rng
+        for k in cls._FIELDS:
+            setattr(run, k, _plain(st[k]))
+        run.hist = deque(st["hist"], maxlen=st["hist_maxlen"])
+        return run
 
     def ask(self) -> np.ndarray:
         Z = self.rng.standard_normal((self.lam, self.n))
@@ -257,14 +298,23 @@ class _SingleRun:
 
 def run_cmaes(objective, bounds, cfg: CMAESConfig,
               on_iteration: IterCallback = None,
-              record_population: bool = True) -> CMAESResult:
-    """BIPOP-CMA-ES over ``bounds`` (search space; mass dims already log10)."""
+              record_population: bool = True,
+              checkpoint: Optional[Checkpointer] = None) -> CMAESResult:
+    """BIPOP-CMA-ES over ``bounds`` (search space; mass dims already log10).
+
+    ``checkpoint`` (V0.8.2) autosaves the whole BIPOP state -- the current
+    run's mean / covariance / paths / step size, the restart bookkeeping,
+    the incumbent and the RNG -- every ``checkpoint.every`` base-population
+    generations (``every * lambda_def`` evaluations, so a doubled-lambda
+    restart keeps the same cadence), and resumes from an existing file
+    bit-identically. A completed checkpoint returns its result at once.
+    """
     lb = np.array([b[0] for b in bounds], dtype=float)
     ub = np.array([b[1] for b in bounds], dtype=float)
     span = np.where(ub > lb, ub - lb, 1.0)
     n = len(bounds)
-    budget = cfg.maxevals if cfg.maxevals > 0 else 10000 * n
-    lam_def = cfg.popsize if cfg.popsize > 0 else 4 + int(3 * math.log(n))
+    budget = cfg.budget_for(n)
+    lam_def = cfg.base_popsize(n)
     rng = np.random.default_rng(cfg.seed)
     tolx_abs = cfg.tolx * cfg.sigma0
 
@@ -278,19 +328,111 @@ def run_cmaes(objective, bounds, cfg: CMAESConfig,
     outer_reason = "Budget"
     previous = float("inf")   # incumbent at the end of the previous generation
     stall = 0                 # consecutive within-tolerance generations
+    budget_small = 0
+    budget_large = 0
+    runs_small = 0
+    irun = 0
 
     def to_real(Xn: np.ndarray) -> np.ndarray:
         return lb + Xn * span
 
+    # --- checkpoint: cadence + resume ------------------------------------
+    resumed = None
+    pending = None            # (run, regime, run_budget, used0) restored mid-run
+    if checkpoint is not None:
+        checkpoint.algorithm = checkpoint.algorithm or "BIPOP-CMA-ES"
+        every = checkpoint.resolve_every(None, max(1, budget // lam_def))
+        resumed = checkpoint.load()
+        if resumed is None:
+            print(f"  [autosave] BIPOP-CMA-ES state every {every} base "
+                  f"generation(s) = {every * lam_def:,} evaluations -> "
+                  f"{checkpoint.path}" if every else
+                  f"  [autosave] periodic saves off; final BIPOP-CMA-ES state "
+                  f"-> {checkpoint.path}", flush=True)
+
+    def _state(run, regime, run_budget, used0) -> dict:
+        return {
+            "it_global": int(it_global),
+            "best_x": None if best_x is None else np.asarray(best_x).copy(),
+            "best_f": float(best_f),
+            "converged": bool(converged),
+            "stop_reason": stop_reason,
+            "outer_reason": outer_reason,
+            "previous": float(previous),
+            "stall": int(stall),
+            "budget_small": int(budget_small),
+            "budget_large": int(budget_large),
+            "runs_small": int(runs_small),
+            "irun": int(irun),
+            "rng": rng_state(rng),
+            "run": None if run is None else run.state_dict(),
+            "regime": regime,
+            "run_budget": int(run_budget),
+            "used0": int(used0),
+            "objective": objective_state(objective),
+        }
+
+    if resumed is not None:
+        st = resumed["state"]
+        it_global = int(st["it_global"])
+        best_x = (None if st["best_x"] is None
+                  else np.asarray(st["best_x"], dtype=float).copy())
+        best_f = float(st["best_f"])
+        converged = bool(st["converged"])
+        stop_reason = st["stop_reason"]
+        outer_reason = st["outer_reason"]
+        previous = float(st["previous"])
+        stall = int(st["stall"])
+        budget_small = int(st["budget_small"])
+        budget_large = int(st["budget_large"])
+        runs_small = int(st["runs_small"])
+        irun = int(st["irun"])
+        restore_rng(rng, st["rng"])
+        restore_objective(objective, st.get("objective"))
+        history = list(resumed.get("history") or [])
+        if resumed.get("complete") and (
+                stop_reason or outer_reason == "MaxRestarts"
+                or budget <= int(st.get("budget", budget))):
+            # (a run ends below its budget when the remainder cannot fund
+            # one more restart -- only a RAISED budget re-opens it)
+            print(f"  [resume] {checkpoint.path}: BIPOP-CMA-ES already finished "
+                  f"({st.get('final_stop_reason', '')}, generation {it_global}, "
+                  f"loss {best_f:.6g}); nothing to optimize", flush=True)
+            return CMAESResult(
+                x=np.asarray(resumed["best_x"], dtype=float),
+                fun=float(resumed["best_f"]), nit=it_global,
+                converged=converged, history=history,
+                n_evals=int(resumed["n_evals"]),
+                restarts=int(st.get("restarts", max(irun - 1, 0))),
+                stop_reason=st.get("final_stop_reason", ""))
+        if st.get("run") is not None:
+            pending = (_SingleRun.from_state(st["run"], rng), st["regime"],
+                       int(st["run_budget"]), int(st["used0"]))
+        if resumed.get("complete"):
+            # the budget was raised: the finished search goes on with the next
+            # BIPOP restart (its last run ended with the old budget)
+            print(f"  [resume] {checkpoint.path}: BIPOP-CMA-ES finished its "
+                  f"previous budget at {int(resumed['n_evals'])} evaluations "
+                  f"(best {best_f:.6g}); continuing under the new budget of "
+                  f"{budget:,}", flush=True)
+        else:
+            print(f"  [resume] {checkpoint.path}: continuing BIPOP-CMA-ES from "
+                  f"generation {it_global} (restart {irun}, best {best_f:.6g}, "
+                  f"{int(resumed['n_evals'])} evaluations so far)", flush=True)
+
     with PopulationEvaluator(objective, vectorized=cfg.vectorized,
                              workers=cfg.workers) as evalf:
-        budget_small = 0
-        budget_large = 0
-        runs_small = 0
-        irun = 0
+        if resumed is not None:
+            evalf.n_evals = int(resumed["n_evals"])
         while evalf.n_evals < budget:
             n_large_done = irun - runs_small
-            if irun == 0:
+            restored = pending is not None
+            if restored:
+                # mid-run resume: the run, its regime and budget come from
+                # the checkpoint; no restart is selected and no RNG draw made
+                run, regime, run_budget, used0 = pending
+                pending = None
+            elif irun == 0:
                 lam, s0, regime = lam_def, cfg.sigma0, "small"
                 x0 = np.full(n, 0.5)
                 cap = budget
@@ -313,12 +455,13 @@ def run_cmaes(objective, bounds, cfg: CMAESConfig,
                 s0 = cfg.sigma0
                 x0 = rng.uniform(0.0, 1.0, n)
                 cap = budget
-            run_budget = min(cap, budget - evalf.n_evals)
-            if run_budget < lam:
-                outer_reason = "Budget"
-                break
+            if not restored:
+                run_budget = min(cap, budget - evalf.n_evals)
+                if run_budget < lam:
+                    outer_reason = "Budget"
+                    break
 
-            if irun:
+            if irun and not restored:
                 # Without this line a restart is invisible: the per-iteration
                 # log prints the GLOBAL incumbent, which a run starting from a
                 # fresh random x0 cannot move for hundreds of generations. That
@@ -328,8 +471,9 @@ def run_cmaes(objective, bounds, cfg: CMAESConfig,
                       f"{run_budget:,} evals ({run_budget // lam} generations). "
                       f"The incumbent {best_f:.4f} is KEPT -- best_loss below "
                       f"stays frozen until this run beats it.", flush=True)
-            run = _SingleRun(n, lam, s0, x0, rng, cfg.tolfun, tolx_abs)
-            used0 = evalf.n_evals
+            if not restored:
+                run = _SingleRun(n, lam, s0, x0, rng, cfg.tolfun, tolx_abs)
+                used0 = evalf.n_evals
             while (run.stop_reason is None
                    and evalf.n_evals - used0 + run.lam <= run_budget):
                 X = run.ask()
@@ -388,6 +532,16 @@ def run_cmaes(objective, bounds, cfg: CMAESConfig,
                     else:
                         stall = 0
                 previous = best_f
+                if checkpoint is not None and checkpoint.due(
+                        it_global, evalf.n_evals, lam_def):
+                    checkpoint.save(
+                        algorithm="BIPOP-CMA-ES", iteration=it_global,
+                        n_evals=evalf.n_evals,
+                        best_x=(best_x if best_x is not None
+                                else to_real(np.full(n, 0.5))),
+                        best_f=best_f,
+                        state=_state(run, regime, run_budget, used0),
+                        history=light_history(history))
             used = evalf.n_evals - used0
             if regime == "small":
                 budget_small += used
@@ -402,6 +556,15 @@ def run_cmaes(objective, bounds, cfg: CMAESConfig,
 
     if best_x is None:
         best_x = to_real(np.full(n, 0.5))
+    if checkpoint is not None:
+        final = _state(None, None, 0, 0)
+        final["restarts"] = irun - 1
+        final["final_stop_reason"] = stop_reason or outer_reason
+        final["budget"] = int(budget)
+        checkpoint.save(algorithm="BIPOP-CMA-ES", iteration=it_global,
+                        n_evals=total_evals, best_x=best_x, best_f=best_f,
+                        state=final, history=light_history(history),
+                        complete=True)
     return CMAESResult(x=np.asarray(best_x, dtype=float), fun=best_f,
                        nit=it_global, converged=converged, history=history,
                        n_evals=total_evals, restarts=irun - 1,

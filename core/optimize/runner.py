@@ -8,6 +8,8 @@ import numpy as np
 
 from ..format.config import GladeConfig
 from .backends import Backend
+from .checkpoint import KEY as AUTOSAVE_KEY
+from .checkpoint import Checkpointer, config_fingerprint
 from .de import DEConfig, DEResult, IterCallback, run_de
 from .loss import LossConfig
 from .objective import Objective
@@ -29,6 +31,10 @@ class OptResult:
     extend_components: object = None   # best-fit c2calc_each tuple
     mode: str = "point"               # 'point' | 'extend'
     algorithm: str = "DE"             # 'DE' | 'BIPOP-CMA-ES' | 'JSO'
+    # V0.8.2: the Checkpointer this run autosaved to / resumed from (None
+    # when the caller asked for none); ``checkpoint.resumed_iteration`` tells
+    # where it picked up, ``checkpoint.saves`` how many autosaves it wrote.
+    checkpoint: object = None
 
 
 # accepted spellings of the OPTIMIZER .dat key / the ``algorithm`` argument
@@ -50,14 +56,58 @@ def normalize_algorithm(name) -> str:
     return key
 
 
+def prepare_checkpoint(checkpoint, cfg: GladeConfig, problem: OptProblem,
+                       loss_cfg, backend, algorithm: str, mode: str = "point",
+                       extend_spec=None) -> Optional[Checkpointer]:
+    """Resolve the caller's ``checkpoint`` argument for one optimizer run.
+
+    A path becomes a :class:`Checkpointer`; either way the object is stamped
+    with the algorithm, the search fingerprint (so a stale file is refused),
+    the ``Iteration_autosave`` cadence from the .dat when the caller left
+    ``every`` unset, and a factory that turns each autosave into a provisional
+    :class:`OptResult` (``Snapshot.result``) for the ``on_save`` callback.
+    The caller's own Checkpointer instance is updated in place and returned.
+    """
+    if checkpoint is None:
+        return None
+    ck = Checkpointer(path=checkpoint) if isinstance(checkpoint, str) else checkpoint
+    ck.algorithm = algorithm
+    ck.fingerprint = config_fingerprint(problem, backend, loss_cfg, algorithm)
+    if ck.every is None and cfg.algorithm.get(AUTOSAVE_KEY) is not None:
+        ck.every = max(0, int(cfg.algorithm[AUTOSAVE_KEY]))
+    bname = backend if isinstance(backend, str) else getattr(backend, "name", "custom")
+
+    def _result(x, f, iteration):
+        x = np.asarray(x, dtype=float)
+        return OptResult(
+            x=x, loss=float(f), fitted=problem.decode(x),
+            scene=problem.make_scene(x), problem=problem,
+            de=DEResult(x=x, fun=float(f), nit=int(iteration), converged=False,
+                        history=[]),
+            backend=bname, mode=mode, algorithm=algorithm,
+            extend_spec=extend_spec, checkpoint=ck)
+
+    ck.result_factory = _result
+    return ck
+
+
 def optimize(cfg: GladeConfig,
              backend: Union[str, Backend] = "cpu",
              on_iteration: IterCallback = None,
              de_overrides: Optional[dict] = None,
              record_population: bool = True,
              base_dir: Optional[str] = None,
-             algorithm: Optional[str] = None) -> OptResult:
+             algorithm: Optional[str] = None,
+             checkpoint=None) -> OptResult:
     """Optimize ``cfg`` on ``backend`` with the selected point-source algorithm.
+
+    ``checkpoint`` (V0.8.2) is a path or a :class:`~core.optimize.checkpoint.
+    Checkpointer`: the optimizer state is autosaved there every
+    ``Iteration_autosave`` iterations (default: a quarter of the run) and an
+    existing file is resumed from -- exactly, including the RNG -- when the
+    configuration still matches its fingerprint (a mismatch raises
+    ``ValueError``). ``Checkpointer.on_save`` receives a provisional
+    :class:`OptResult` at every autosave.
 
     ``algorithm`` (or the ``OPTIMIZER`` .dat key; default ``'DE'``) selects
     Differential Evolution, ``'BIPOP-CMA-ES'`` or ``'jSO'``. All three drive
@@ -93,7 +143,7 @@ def optimize(cfg: GladeConfig,
             raise ValueError(
                 f"{algo} is point-source only; extended-source runs use DE")
         return _optimize_extend(cfg, backend, on_iteration, de_overrides,
-                                record_population, base_dir)
+                                record_population, base_dir, checkpoint)
 
     problem = OptProblem(cfg)
     if problem.ndim == 0:
@@ -123,6 +173,8 @@ def optimize(cfg: GladeConfig,
     if single_process:
         de_cfg.workers = 1   # GPU/torch and explicit-object backends run single-process
 
+    ck = prepare_checkpoint(checkpoint, cfg, problem, loss_cfg, backend, algo)
+
     if algo == "BIPOP-CMA-ES":
         from .cmaes import CMAESConfig, run_cmaes
         a_cfg = CMAESConfig.from_cfg(cfg)
@@ -131,7 +183,8 @@ def optimize(cfg: GladeConfig,
             a_cfg.workers = 1
         result = run_cmaes(objective, problem.bounds, a_cfg,
                            on_iteration=on_iteration,
-                           record_population=record_population)
+                           record_population=record_population,
+                           checkpoint=ck)
     elif algo == "JSO":
         from .jso import JSOConfig, run_jso
         a_cfg = JSOConfig.from_cfg(cfg)
@@ -140,14 +193,16 @@ def optimize(cfg: GladeConfig,
             a_cfg.workers = 1
         result = run_jso(objective, problem.bounds, a_cfg,
                          on_iteration=on_iteration,
-                         record_population=record_population)
+                         record_population=record_population,
+                         checkpoint=ck)
     else:
         if de_overrides:
             for k, v in de_overrides.items():
                 setattr(de_cfg, k, v)
         result = run_de(objective, problem.bounds, de_cfg,
                         on_iteration=on_iteration,
-                        record_population=record_population)
+                        record_population=record_population,
+                        checkpoint=ck)
 
     return OptResult(
         x=result.x,
@@ -159,6 +214,7 @@ def optimize(cfg: GladeConfig,
         backend=backend if isinstance(backend, str) else getattr(backend, "name", "custom"),
         mode="point",
         algorithm=algo,
+        checkpoint=ck,
     )
 
 
@@ -167,7 +223,8 @@ def _optimize_extend(cfg: GladeConfig,
                      on_iteration: IterCallback,
                      de_overrides: Optional[dict],
                      record_population: bool,
-                     base_dir: Optional[str]) -> OptResult:
+                     base_dir: Optional[str],
+                     checkpoint=None) -> OptResult:
     """Extended-source path: DE over a c2calc_each weighted loss.
 
     ``backend='cpu'|'glafic'`` drives glafic per candidate (process pool);
@@ -205,9 +262,13 @@ def _optimize_extend(cfg: GladeConfig,
         for k, v in de_overrides.items():
             setattr(de_cfg, k, v)
 
+    ck = prepare_checkpoint(checkpoint, cfg, problem, loss_cfg,
+                            "gpu" if is_gpu else "cpu", "DE",
+                            mode="extend", extend_spec=spec)
     result = run_de(objective, problem.bounds, de_cfg,
                     on_iteration=on_iteration,
-                    record_population=record_population)
+                    record_population=record_population,
+                    checkpoint=ck)
     best_components = objective.components_for(result.x)
     # NB: a temp point file (glade-arrays path) is intentionally left on disk so
     # the result figure / verification can re-read it; the caller owns cleanup.
@@ -223,6 +284,7 @@ def _optimize_extend(cfg: GladeConfig,
         extend_spec=spec,
         extend_components=best_components,
         mode="extend",
+        checkpoint=ck,
     )
 
 

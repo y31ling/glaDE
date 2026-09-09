@@ -1,6 +1,6 @@
 # GLADE 用户手册
 
-**版本 V0.8.1 · 面向 Linux/WSL2 本地安装 · 2026-09**
+**版本 V0.8.2 · 面向 Linux/WSL2 本地安装 · 2026-09**
 
 GLADE（*Gravitational Lensing Analysis and Differential Evolution*，引力透镜分析
 与差分进化）是一个强引力透镜建模工作台。它以本地修改版的 **glafic 2**（Masamune
@@ -13,7 +13,7 @@ Oguri 著）作为 CPU 参考引擎，配备 GPU 透镜引擎 **Rhongomyniad**�
 的地方解释，并汇总在术语表（附录 A）中。
 
 > **适用范围说明。** 本手册描述的是 WSL2（Windows 的 Linux 子系统）下的本地
-> V0.8.1 代码树。仓库中个别文档滞后于代码时，以本手册为准。
+> V0.8.2 代码树。仓库中个别文档滞后于代码时，以本手册为准。
 
 ---
 
@@ -27,7 +27,7 @@ Oguri 著）作为 CPU 参考引擎，配备 GPU 透镜引擎 **Rhongomyniad**�
    — 5.2 [FindImage](#52-findimage-页找像) · 5.3 [Editor](#53-editor-页编辑器) · 5.4 [Clave](#54-clave-页)
 6. [`.dat` 配置文件格式](#6-dat-配置文件格式)
 7. [拟合引擎与算法](#7-拟合引擎与算法)
-   — DE · 损失函数 · 后端与 GPU 批量 · MCMC · 延展源 · 独立验证 · 分轮精调
+   — DE · 损失函数 · 后端与 GPU 批量 · MCMC · 延展源 · 独立验证 · 分轮精调 · 自动保存与断点续跑
 8. [读懂运行输出](#8-读懂运行输出)
 9. [命令行与 Python 库](#9-命令行与-python-库)
 10. [数值精度：`TOL_ROMBERG_JHK` 专题注释](#10-数值精度tol_romberg_jhk-专题注释)
@@ -383,6 +383,8 @@ WebUI 是单页应用，顶部是 40 px 的导航栏：
 - 浏览器断流（`stream error` / `流错误`）时**任务照常运行**，但界面无法重连。
   去终端窗口或 `runs/<job_id>/` 看。流还有一个设计上的超时：30 分钟无新输出
   自动断开。
+- V0.8.2 起日志里还会每隔 `Iteration_autosave` 次迭代出现 `[autosave]` 行；续跑
+  的运行开头会打印 `[resume]` 行，逐条列出找到的断点文件（§7.10）。
 
 ### 5.2.5 结果区
 
@@ -396,6 +398,11 @@ WebUI 是单页应用，顶部是 40 px 的导航栏：
 任务可能以 `done` 结束却**没有**结果图（例如最优模型的像数与观测不符；日志里
 会有 `[warn] triptych failed: …`）。这时结果区保持隐藏。
 
+V0.8.2 起这些图在**运行途中**也会出现：每次自动保存都会用当前最优模型重画
+`result.png`（跑 MCMC 时还有角图与迹线图），于是你可以边跑边看拟合变好，不必
+等到最后。它们的标题里写着"autosave"和当前迭代/步数——只能当预览看，不是最终
+结果（§7.10）。
+
 ### 5.2.6 任务执行模型——终端、停止、并发
 
 - 每次运行获得形如 `260708_153012_a3f1`（`yymmdd_HHMMSS_xxxx`）的 id 和独立
@@ -405,6 +412,12 @@ WebUI 是单页应用，顶部是 40 px 的导航栏：
   后台进程。最后一种没有窗口，但浏览器的流照常工作。
 - **没有停止按钮。** 要中止运行，在它的终端窗口里按 `Ctrl+C`（或直接关窗口）。
   界面的状态检查会发现工作进程已死，报告 `interrupted` 状态并附说明。
+- **中断不再等于前功尽弃（V0.8.2）。** 目录里存有断点的中断任务，其状态标签旁会
+  出现 **⟲ Resume** / **⟲ 恢复运行** 按钮；运行按钮旁另有一个
+  **⟲ Resume…** / **⟲ 恢复运行…** 选择器，按时间倒序列出所有可续跑的未完成
+  运行（含后端、模式与上次自动保存的损失）。续跑会把
+  同一个工作进程重新拉进原来的 `runs/<id>/` 目录，日志追加写入同一个 `job.log`；
+  还活着的任务会被拒绝续跑——同一目录两个写进程会互相覆盖（§7.10）。
 - 运行结束后窗口打印 `[GLADE job finished — press Enter to close]` 并等待——
   按回车关闭。
 - **重启 WebUI 服务器会忘掉所有任务**：状态变为 `unknown`，图也无法再经界面
@@ -931,6 +944,7 @@ lint）看到的数字完全相同。
 | `DE_WORKERS` | −1 | CPU 工作进程数；−1 = 全部核心。GPU 后端强制为 1。 |
 | `EARLY_STOPPING` | True | 最优损失停滞时提前结束 |
 | `EARLY_STOP_PATIENCE` | 30 | 连续多少代在容差内才停止 |
+| `Iteration_autosave` | 缺省 = 全程的四分之一 | 每隔多少次迭代自动保存一次（V0.8.2，§7.10）：把优化器状态写进 `autosave/checkpoint.pkl`，并刷新一份临时结果（`best_params.txt`、`glade_output_*.dat`、`result.png`、`status.json`）。**对所有优化器和 MCMC 都生效**，单位就是该算法在日志里打印的迭代单位：DE 是代数，BIPOP-CMA-ES / jSO 是*基础种群*的代数，MCMC 是步数。缺省 ⇒ 该次运行预算的四分之一（`DE_MAXITER/4`、`CMAES_MAXEVALS/λ_def/4`、`JSO_MAXEVALS/NP_init/4`、`MCMC_NSTEPS/4`），至少 1。`0` = 不做周期性保存（结束时仍会写一次完成状态——正因如此，`de+mcmc` 被打断后续跑可以直接跳进 MCMC 阶段）。必须是非负整数。别名 `ITERATION_AUTOSAVE` / `iteration_autosave`。 |
 
 **损失（点源路径）** —— 默认公式 `Y = LOSS_COEF_A·χ²_pos + LOSS_COEF_B·χ²_mag + penalty`；V0.8 起可用 `###### Loss` 块把它整个换掉（§7.2、§7.2.1）
 
@@ -1282,10 +1296,18 @@ walker 都找不到，运行会中止，并明确提示你改用 `de+mcmc` 或�
 `mcmc_chain.h5`（`runjob.py --checkpoint PATH` 可改路径）。文件已存在就自动
 续跑：不重放历史、不重新播种 walker——emcee 的后端保存的就是当前系综和随机数
 状态，因此续出来的链与"一次跑完没被打断"的链相同；被抢占的机器最多丢一步。
-文件里带一个 `glade_fingerprint` 属性，是先验区间、损失配置、网格、宇宙学与
-每一维定义的哈希；指纹或 `(walkers, ndim)` 对不上会**硬报错**（提示把旧文件挪
+文件里带一个 `glade_fingerprint` 属性，是先验区间、损失配置、网格、宇宙学、
+观测数据、每一个固定模型值与每一维定义的哈希；指纹或 `(walkers, ndim)` 对不上
+会**硬报错**（提示把旧文件挪
 走），而不是把两条不同的后验悄悄拼在一起。步数已经跑够则只重新出图和汇总。
 延展源 MCMC 不落盘。此功能需要 `h5py`。
+
+**临时汇总（V0.8.2）。** 每步落盘保住的是*数据*，但在运行结束前你仍然看不到后验
+长什么样。现在 `Iteration_autosave` 的节奏（§7.10）也作用于 MCMC：每 N 步（默认
+为 `MCMC_NSTEPS` 的四分之一）写出**临时的** `mcmc_summary.txt`、corner 与 trace
+图，并在 `status.json → mcmc` 里记下 `provisional_step`。文件头会写明这是临时结果
+及其步数，burn-in 取值不超过已采样链长的一半，所以早期的图不会是空的。延展源 MCMC
+同样能拿到这些汇总，只是它的链仍然不落盘。
 
 **移动。** `MCMC_MOVES = 'de'` 把默认的 StretchMove 换成
 `0.9×DEMove(gamma0=0.10) + 0.1×DEMove(gamma0=1.0)` 混合。StretchMove 的接受率
@@ -1419,6 +1441,92 @@ GLADE 会警告并回退为普通单次运行。两条备注：这三
 必须改名；Python 侧请用 `glade.run_fine_tuning(cfg, backend=...)`——普通
 `glade.optimize()` 只跑单阶段，遇到激活的 `fine_tuning` 键只会给出警告。
 
+## 7.10 自动保存与断点续跑（V0.8.2）
+
+V0.8.2 之前，优化器被杀掉就等于全部作废——跑了七个小时的代数，随终端一起消失。
+现在 GLADE 会像 V0.8 给 MCMC 链做断点那样，给优化器本身做断点，并在途中写出
+阶段性成果。
+
+**一次自动保存写什么。** 每隔 `Iteration_autosave` 次迭代，写进运行目录：
+
+| 文件 | 内容 |
+|---|---|
+| `autosave/checkpoint.pkl` | 优化器的完整状态——种群与其损失、随机数状态、自适应记忆、循环计数器、批量 GPU 的审计门限与分块大小。只是一堆普通数字和数组的 pickle，先写临时名再改名，写到一半崩溃也不会写坏。 |
+| `best_params.txt` | *当前为止*的最优拟合，文件头标着 `AUTOSAVE -- provisional, iteration N` |
+| `glade_output_<运行名>.dat` | 该最优解的可重跑 `.dat`，带一行 `PROVISIONAL autosave` 注释 |
+| `result.png` | 照常的三联图，标题写着 "autosave" 和当前迭代 |
+| `status.json` | 临时的 `loss` / `iterations` / `fitted`，外加 `autosave {algorithm, iteration, n_evals, loss, checkpoint, saved_at, complete}` 块与 `resume_count` |
+
+它们写在最终结果本来要写的位置，运行结束时直接被覆盖——不需要事后清理，WebUI 也
+就能实时看到拟合逐步变好。区分临时与最终版本的唯一线索是文件头或图题；引用一个
+你没有亲眼看到跑完的目录里的数字之前，请先看一眼。
+
+**保存节奏。** `Iteration_autosave = N` 的单位就是运行日志所计的迭代：DE 是代数；
+BIPOP-CMA-ES / jSO 是*基础种群*的代数（即 `N × λ_def` 或 `N × NP_init` 次求值，
+所以 λ 翻倍的重启不会变成保存两倍频繁）；MCMC 是步数。不写这个键就是每次运行保存
+四次。`0` 关掉周期性保存，但*完成*状态仍会在结束时写一次——正因如此，在采样阶段
+被杀掉的 `de+mcmc` 续跑时可以直接跳进 MCMC 阶段。负数或小数是校验错误
+（`bad_iteration_autosave`）。
+
+**怎么续跑。** 没有开关：把*同一条命令跑进同一个 `--out` 目录*就是续跑，工作进程
+会为找到的每个断点打印一行 `[resume]`。WebUI 里被中断的运行会在状态旁多出一个
+**⟲ 恢复运行** 按钮，运行按钮旁的 **⟲ 恢复运行…** 选择器按时间倒序列出所有仍存有
+断点的未完成运行；还活着的运行不能续跑。`--fresh` 则是从头开始——它把 `autosave/`
+与 `mcmc_chain.h5` 改名为 `*.bak-<时间戳>`，不删除任何文件。
+
+```bash
+source env.sh
+CMD="python webui/runjob.py --backend gpu --mode findimage --out runs/lens_A \
+     --files InputFiles/constants.dat InputFiles/lens.dat"
+
+$CMD                 # 周一：跑了四小时后被杀掉
+$CMD                 # 周二：同一条命令，从上次自动保存处接着跑
+$CMD --fresh         # ……或者把上次的进度挪到一边，从头再来
+```
+
+续跑是**精确的**：随机数状态就存在断点里，所以续出来的运行走的是"一次跑完没被打断"
+的同一条轨迹（`core/tests/test_checkpoint.py` 对 DE、BIPOP-CMA-ES、jSO 与
+`fine_tuning` 断言结果逐位一致）。对已经跑完的运行执行续跑不花任何代价：优化器看到
+一个已完成的断点就立刻返回它的结果。
+
+**两次运行之间什么能改。** 断点里存了一份*指纹*，覆盖定义这次搜索的一切：后端、
+算法、每一个 `{lo, hi}` 区间、观测数据、每一个固定的模型值、损失函数、网格、宇宙学
+与红移。改动其中任何一项，续跑都会**硬报错**，提示你把文件挪走或加 `--fresh`——在
+旧种群里接着搜另一个问题，得到的结果不属于任何一份配置。预算、耐心与容差、进程数、
+画图相关的键、`chunk_size`、所有 `MCMC_*` 键以及 `Iteration_autosave` 自己不进指纹，
+所以跑完的运行可以直接**续长**：调大 `DE_MAXITER` / `CMAES_MAXEVALS` /
+`JSO_MAXEVALS` 再跑同一条命令。因预算以外的原因停下的运行，只有在那个原因不再成立
+时才会继续——DE 的早停，关掉 `EARLY_STOPPING` 或调大 `EARLY_STOP_PATIENCE` 即可；
+而 `CMAES_STOP_AT_LOSS` 或用尽 `CMAES_RESTARTS` 的 BIPOP-CMA-ES，无论新预算多大都
+立刻返回存下来的结果。jSO 则是带着已经缩小的种群继续。
+
+**`fine_tuning` 与 MCMC。** `fine_tuning` 每个阶段各有自己的 `autosave/ft_*.pkl`，
+临时文件也写进该阶段自己的 `ft_*` 目录；第一轮的断点还带着为各链播种用的盆地存档。
+续跑时已完成的阶段直接返回存下的结果，被打断的那个接着跑，由它们派生的一切——种子、
+第三轮的箱子、链的剪枝——都会确定性地重算。MCMC 的链自 V0.8 起就每步落盘（§7.5.5），
+这里再加上临时的 `mcmc_summary.txt` 与状态块（corner / trace 图最多每分钟重绘一次，
+因为 MCMC 一步可能不到一秒）。所以 `de+mcmc` 有两道保险。延展源运行在 DE 一侧同样
+有断点与临时的 MCMC 汇总，但链仍然不落盘。
+
+**Python 侧。** `checkpoint=` 接受一个路径或一个 `Checkpointer`：
+
+```python
+from core.optimize.checkpoint import Checkpointer
+
+ck = Checkpointer("runs/lens_A/autosave/checkpoint.pkl",
+                  every=20,                    # None = 全程四分之一
+                  on_save=lambda snap: print(snap.iteration, snap.best_f))
+result = glade.optimize(cfg, backend="gpu", checkpoint=ck)
+```
+
+`Snapshot.result` 是一个完整的*临时* `OptResult`，可以拿它画图或记录任何东西。
+`glade.run_fine_tuning(..., checkpoint_dir=, autosave_hook=, resume=)` 与
+`glade.run_mcmc(..., autosave_every=, on_autosave=)` 是同一套思路。
+
+**代价。** 一次自动保存要经 glafic 画出 `result.png`，需要几秒钟，发生在两代之间的
+主进程里；断点是在画图*之前*写的，所以出什么问题都不会丢状态。默认节奏下开销可以
+忽略；在很快的 GPU 拟合上写 `Iteration_autosave = 1`，画图会占掉大部分运行时间。
+
 ---
 
 # 8 读懂运行输出
@@ -1431,8 +1539,11 @@ GLADE 会警告并回退为普通单次运行。两条备注：这三
 |---|---|---|
 | `job.log` | WebUI 运行 | 完整的终端记录（由 WebUI 的终端包装以 `tee` 写出；无头命令行运行需自行重定向输出） |
 | `status.json` | 总是 | 机器可读的状态 + 结果（§8.2） |
-| `best_params.txt` | DE / 延展源 / amoeba | 最优拟合参数（§8.3） |
-| `result.png` | 成功时 | 三联图（点源运行，§8.4）、观测/模型/残差图（延展源运行，§8.5）或 amoeba 三联图 |
+| `best_params.txt` | DE / 延展源 / amoeba | 最优拟合参数（§8.3）；运行途中**可能是临时版**——文件头会写 `AUTOSAVE -- provisional, iteration N`（§7.10） |
+| `result.png` | 成功时 | 三联图（点源运行，§8.4）、观测/模型/残差图（延展源运行，§8.5）或 amoeba 三联图。运行途中**可能是临时版**——图题会写 "autosave" 与当前迭代（§7.10）。 |
+| `glade_output_<运行名>.dat` | DE / 延展源（V0.7） | 最优解的可重跑 `.dat`；运行途中**可能是临时版**——会带一行 `PROVISIONAL autosave` 注释（§7.10） |
+| `autosave/checkpoint.pkl` | 优化器运行（V0.8.2） | 优化器的完整状态；把同一条命令跑进这个目录即可精确续跑（§7.10）。`--fresh` 会把整个 `autosave/` 目录改名为 `autosave.bak-<时间>/`。 |
+| `autosave/ft_*.pkl` | `fine_tuning`（V0.8.2） | 每个阶段一个断点（`ft_round1.pkl`、`ft_round2_chain2.pkl`……）；第 1 轮的那个还存着盆地档案（§7.10） |
 | `mcmc_corner.png`、`mcmc_trace.png`、`mcmc_summary.txt` | 跑了 MCMC | 后验图 + 百分位表（§8.6） |
 | `mcmc_chain.h5` | 跑了点源 MCMC（V0.8） | emcee 的 HDF5 后端：每步落盘，再次运行同一目录即自动续跑（§7.5.5） |
 | `mcmc_chain.npy`、`mcmc_tau.npy` | 跑了 MCMC（V0.8） | 未裁剪的原始链 `(steps, walkers, dims)` 与逐参数积分自相关时间 |
@@ -1455,6 +1566,14 @@ GLADE 会警告并回退为普通单次运行。两条备注：这三
 prior_ext, prior_lens, penalty}`；验证补充 `glafic_verify` + `scipy_reference`
 （或 `extend_verify`）。
 
+自动保存相关字段（V0.8.2，§7.10）：`autosave {algorithm, iteration, n_evals,
+loss, checkpoint, saved_at, complete}`——`complete: false` 表示这是一次周期性保存，
+上面的 `loss`/`iterations`/`fitted` 都是临时值；`true` 表示这是完成状态。
+`resume_count` 记录这个运行目录被续跑过几次。MCMC 期间 `mcmc.provisional_step`
+给出当前汇总与图对应的步数（链跑完后就没有了）；`fine_tuning` 下
+`fine_tuning.autosave` 是同一个块再加上 `stage`、`chain` 与该阶段的 `dir`
+（流水线结束时会被移除）。
+
 ## 8.3 `best_params.txt`（以及数字都在哪）
 
 点源 DE：
@@ -1471,6 +1590,17 @@ point1.x = 0.2819156363
 `best_params.txt` 只有 `chi^2 = …` 和像列表——拟合出的透镜参数在 glafic 自己的
 `<prefix>_optresult.dat` 里。纯 MCMC 运行完全不写 `best_params.txt`
 （看 `mcmc_summary.txt`）。
+
+V0.8.2 起，这个文件也可能是运行途中写下的**自动保存**版本；文件头会写明并给出
+迭代数：
+
+```
+# GLADE DE AUTOSAVE -- provisional, iteration 160, the run was still going  backend=gpu  loss=1.24196500
+```
+
+里面是当前为止的最优解，完全可用——但它不是本次运行的结果：同一个文件会先被下一次
+自动保存覆盖，最后被真正的结果覆盖。`mcmc_summary.txt` 同理
+（`# GLADE MCMC AUTOSAVE -- provisional at step N/M …`）。详见 §7.10。
 
 > ⚠️ **对数质量 vs 线性质量。** `best_params.txt` 和 `status.json → fitted`
 > 存的是 M☉（线性）。`mcmc_summary.txt` 和角图坐标轴用的是*搜索空间*，即
@@ -1578,6 +1708,12 @@ python webui/runjob.py \
   下的 `mcmc_chain.h5`；文件已存在即自动续跑（§7.5.5）。`--seed-params
   <best_params.txt>` 让纯 `mcmc` 模式从既有最优解出发，而不是均匀先验——缺项退回
   盒心并告警，越界值会被裁剪并高声警告。两个开关目前只在命令行提供。
+- **自动续跑（V0.8.2）。** 把*同一条命令跑进同一个 `--out` 目录*，就会从目录里
+  找到的断点（`autosave/checkpoint.pkl`、`autosave/ft_*.pkl`、`mcmc_chain.h5`）
+  继续——运行会为每个断点打印 `[resume]` 行并从停下的地方接着跑；已完成的断点
+  立刻返回。没有开关可以"打开"这个行为。`--fresh` 则相反：把已有的 `autosave/`
+  目录与 `mcmc_chain.h5` 改名为 `*.bak-<时间戳>`（不删除任何东西）后从头开始。
+  改动了搜索本身的配置会让续跑直接硬报错，而不是把两次搜索拼起来——规则见 §7.10。
 - 先 `source env.sh`（或自行复刻它的 `PYTHONPATH`/`LD_LIBRARY_PATH`）。
 
 ## 9.2 `import glade` —— 库门面
@@ -1618,11 +1754,12 @@ report = glade.verify_with_glafic(result.scene, obs, "out_dir", opt_loss=result.
 |---|---|
 | `load_config(paths, backend=None, with_defaults=True) → (cfg, issues)` | 解析 + 合并 + 补默认 + 校验；文件*内容*有问题不抛异常（语法/校验问题都变成 issues——用 `has_errors(issues)` 检查），但路径不存在/不可读仍会抛 `OSError`。`issues` 打印格式 `[error] file:line: message`。 |
 | `lint_text(text, …) → (cfg 或 None, issues)` | 校验一份内存中的文档（等价于编辑器要跑的检查） |
-| `optimize(cfg, backend="cpu", on_iteration=None, de_overrides=None, base_dir=None) → OptResult` | DE 拟合；延展源配置自动切到延展源路径（`base_dir` 用来解析相对 FITS 路径）。`de_overrides` 用 *DEConfig 属性名*（如 `{"maxiter": 300, "seed": 7}`），优先于 `.dat`。没有可优化参数时抛 `ValueError`。 |
-| `OptResult` | `.x`（最优向量，**搜索空间**——质量为 log₁₀）、`.loss`、`.fitted`（标签 → 物理值）、`.scene`、`.problem`、`.de`（历史）、`.mode`（`"point"`/`"extend"`）、延展源另有 `.extend_components` |
+| `optimize(cfg, backend="cpu", on_iteration=None, de_overrides=None, base_dir=None, algorithm=None, checkpoint=None) → OptResult` | 拟合（默认 DE，可由 `algorithm` 或 `OPTIMIZER` 键改选）；延展源配置自动切到延展源路径（`base_dir` 用来解析相对 FITS 路径）。`de_overrides` 用 *DEConfig 属性名*（如 `{"maxiter": 300, "seed": 7}`），优先于 `.dat`。`checkpoint`（V0.8.2，§7.10）可以是路径，也可以是 `core.optimize.checkpoint.Checkpointer(path, every=None, on_save=None, resume=True)`：状态按 `Iteration_autosave` 的节奏自动保存到那里，已有文件会被精确续跑（搜索变了则抛 `ValueError`）；`on_save` 收到的 `Snapshot` 的 `.result` 是一个临时 `OptResult`。没有可优化参数时抛 `ValueError`。 |
+| `run_fine_tuning(cfg, backend="cpu", spec=None, on_iteration=None, stage_hook=None, checkpoint_dir=None, autosave_hook=None, resume=True) → FineTuningResult` | §7.9 的分轮流水线。`checkpoint_dir`（V0.8.2）让每个阶段在该目录下拥有自己的 `ft_<阶段>[_chain<n>].pkl`，整条流水线因而可以续跑；`autosave_hook(stage, chain, snapshot)` 在每次阶段自动保存时触发，`resume=False` 表示覆盖而不续跑。 |
+| `OptResult` | `.x`（最优向量，**搜索空间**——质量为 log₁₀）、`.loss`、`.fitted`（标签 → 物理值）、`.scene`、`.problem`、`.de`（历史）、`.mode`（`"point"`/`"extend"`）、`.checkpoint`（本次用到的 `Checkpointer`，含 `.resumed_iteration` 与 `.saves`；V0.8.2）、延展源另有 `.extend_components` |
 | `build_obs(cfg) → ObsData` | 观测数据换算到引擎单位（角秒，已做翻转/平移） |
 | `make_triptych(result, obs, output_file, …)` / `make_extend_figure(result, output_file, …)` | 第 8 章的图；`make_triptych` 在像数对不上时抛异常；两者都会在输出旁写少量 `best*` glafic 辅助文件 |
-| `run_mcmc(problem, obs, loss_cfg, backend="cpu", best_x=None, mcmc_cfg=None, checkpoint=None) → MCMCResult` | `best_x=None` ⇒ 纯 MCMC（均匀初始化）；`best_x=result.x` ⇒ de+mcmc。`MCMCResult`：`.samples`、`.chain`、`.acceptance_fraction`、`.param_names`、`.summary`（p16/p50/p84（+`p50_linear`））。 |
+| `run_mcmc(problem, obs, loss_cfg, backend="cpu", best_x=None, mcmc_cfg=None, checkpoint=None, autosave_every=None, on_autosave=None) → MCMCResult` | `best_x=None` ⇒ 纯 MCMC（均匀初始化）；`best_x=result.x` ⇒ de+mcmc。`autosave_every`（V0.8.2，§7.10）= 每隔多少步写一次临时汇总与图（`None` = 链长的四分之一，`0` = 关闭），`on_autosave(step, MCMCResult)` 接收每一次。`MCMCResult`：`.samples`、`.chain`、`.acceptance_fraction`、`.param_names`、`.summary`（p16/p50/p84（+`p50_linear`））。 |
 | `plot_mcmc(mres, out_dir) → {"corner": 路径, "trace": 路径}` | 写两张图（某张失败则缺对应键） |
 | `verify_with_glafic(scene, obs, out_dir, opt_loss=…) → dict` / `verify_extend(result, out_dir)` / `reference_check(scene, obs)` | §7.8；从不抛异常——检查 `["ok"]` |
 | `set_loss(cfg, loss=None, *, preset=None, target="Loss")` / `get_loss(cfg)` / `clear_loss(cfg)` | 设置 / 读取 / 清除该配置的损失函数（§7.2.1）。`loss` 可以是表达式字符串、块源码，或一个普通 `def` 函数——形参名即内置变量，带默认值的形参当常数。只有**源码**会被搬运（因此能穿过 DE 与 emcee 的进程池），lambda 与 REPL 里定义的函数会被拒绝。`target="Loss_2"` 设的是 `fine_tuning` 第 2 轮。从 Python 设的块优先于文件里的块。 |
@@ -1966,6 +2103,7 @@ GPU 交叉验证用过的标准流程：改成 `1.0e-8`，`make python`，跑
 | 0.7.3 | 中心像条件规则（`center_image_ignore` / `ignore_center_mag` / `ignore_global_mag`）；`auto_check = 2` 严格门限；`fine_tuning` mode 2（逐子结构单独第 2 轮）；Clave 分辨率设置（⚙） |
 | 0.8.0 "Crave" | **自定义损失函数**——`###### Loss` 块、预设注册表、设置 › 损失函数页、`glade.set_loss` 系列、`fine_tuning` 5 元组；**MCMC 断点续跑**（`mcmc_chain.h5`）、`MCMC_MOVES`、`MCMC_INIT_COV`、自动初始球、tau/ESS 诊断 |
 | 0.8.1 | GPU 显存不足自动恢复与 `chunk_size` 键；`CMAES_STOP_AT_LOSS`；编辑器模板翻新 |
+| 0.8.2 | **优化器自动保存 + 精确续跑**——`Iteration_autosave`、`autosave/checkpoint.pkl`、临时的 `best_params.txt`/`result.png`/`glade_output`、命令行自动续跑与 `--fresh`、WebUI 的 ⟲ Resume 按钮与选择器、`fine_tuning` 逐阶段断点、MCMC 临时汇总（§7.10） |
 
 完整更新日志：`Update.txt`（中文）和 `update_en.txt`（英文）。
 
@@ -2017,5 +2155,5 @@ GLADE 本身采用 MIT 许可证；emcee、corner、scipy/numpy/astropy/matplotl
 
 ---
 
-*GLADE 手册 · V0.8.1 · 2026-09 生成 · 中文版（English edition:
+*GLADE 手册 · V0.8.2 · 2026-09 生成 · 中文版（English edition:
 `GLADE_Manual_en.md`）*

@@ -142,18 +142,40 @@ def _main(argv=None) -> int:
     ap.add_argument("--checkpoint", default=None, metavar="PATH",
                     help="HDF5 chain checkpoint; resumed automatically if it "
                          "exists (default: <out>/mcmc_chain.h5)")
+    ap.add_argument("--fresh", action="store_true",
+                    help="start over even if <out> holds an optimizer autosave "
+                         "(autosave/checkpoint.pkl, autosave/ft_*.pkl) or an "
+                         "MCMC chain (mcmc_chain.h5): the existing files are "
+                         "renamed *.bak-<time>, never deleted. Without it an "
+                         "existing checkpoint is resumed automatically.")
     args = ap.parse_args(argv)
 
     os.makedirs(args.out, exist_ok=True)
     status_path = os.path.join(args.out, "status.json")
+    # V0.8.2: a re-run into a directory that holds a checkpoint is a RESUME.
+    # Keep the previous status (its provisional loss / figure stay visible
+    # while the resumed run warms up) and count the resumptions.
+    resuming = _handle_existing_checkpoints(args)
+    prev_status = {}
+    if resuming and os.path.isfile(status_path):
+        try:
+            with open(status_path, encoding="utf-8") as fh:
+                prev_status = json.load(fh)
+        except (OSError, ValueError):
+            prev_status = {}
     # Stamp the worker's OWN pid (not the terminal emulator's, which is what
     # JobManager records) so the WebUI can tell a crashed/killed/OOM'd run apart
     # from a slow one: a worker that dies before writing a terminal state leaves
     # status at 'running', and JobManager.status() flips it to 'interrupted' once
     # this pid is gone (see webui.jobs._pid_alive).
-    status = {"state": "starting", "backend": args.backend, "mode": args.mode,
-              "optimizer": args.optimizer, "files": args.files,
-              "worker_pid": os.getpid()}
+    status = dict(prev_status)
+    for k in ("errors", "error", "resume_pending", "spawned_at"):
+        status.pop(k, None)
+    status.update({"state": "starting", "backend": args.backend,
+                   "mode": args.mode, "optimizer": args.optimizer,
+                   "files": args.files, "worker_pid": os.getpid()})
+    if resuming:
+        status["resume_count"] = int(prev_status.get("resume_count", 0) or 0) + 1
 
     def write_status(**extra):
         status.update(extra)
@@ -166,9 +188,10 @@ def _main(argv=None) -> int:
                 if args.optimizer and args.mode in ("findimage", "de+mcmc")
                 else "")
     _hr(f"GLADE run  ·  mode={args.mode}  ·  backend={args.backend}{opt_disp}  ·  "
-        f"{len(args.files)} file(s)")
+        f"{len(args.files)} file(s)" + ("  ·  RESUMED" if resuming else ""))
     for f in args.files:
         print(f"  · {f}", flush=True)
+    _print_checkpoint_summary(args)
 
     # glafic's native amoeba (`optimize`) — runs the glafic binary, not DE. Glade
     # files are converted to temp glafic files first; native glafic inputs run
@@ -257,7 +280,7 @@ def _main(argv=None) -> int:
                                                  loss_cfg, ft_spec,
                                                  write_status)
         else:
-            de_result = _run_de(args, cfg, obs, problem, loss_cfg)
+            de_result = _run_de(args, cfg, obs, problem, loss_cfg, write_status)
             best_x = de_result.x
         write_status(loss=de_result.loss, iterations=de_result.de.nit,
                      algorithm=de_result.algorithm,
@@ -289,6 +312,158 @@ def _main(argv=None) -> int:
 
 _EXT_LABELS = ["pos", "flux", "td", "prior_pt", "pixel", "prior_ext",
                "prior_lens", "penalty"]
+
+# --------------------------------------------------------------------------- #
+# optimizer autosave / resume (V0.8.2)
+# --------------------------------------------------------------------------- #
+_AUTOSAVE_DIR = "autosave"
+_CHECKPOINT_FILE = "checkpoint.pkl"
+
+
+def _autosave_dir(args) -> str:
+    return os.path.join(args.out, _AUTOSAVE_DIR)
+
+
+def _autosave_path(args) -> str:
+    return os.path.join(_autosave_dir(args), _CHECKPOINT_FILE)
+
+
+def _mcmc_checkpoint_path(args) -> str:
+    return args.checkpoint or os.path.join(args.out, "mcmc_chain.h5")
+
+
+def _existing_checkpoints(args) -> dict:
+    """What a run directory holds that a re-run would resume from."""
+    import glob
+    found = {}
+    if os.path.isfile(_autosave_path(args)):
+        found["optimizer"] = _autosave_path(args)
+    stages = sorted(glob.glob(os.path.join(_autosave_dir(args), "ft_*.pkl")))
+    if stages:
+        found["fine_tuning"] = stages
+    if os.path.isfile(_mcmc_checkpoint_path(args)):
+        found["mcmc"] = _mcmc_checkpoint_path(args)
+    return found
+
+
+def _handle_existing_checkpoints(args) -> bool:
+    """Returns whether this run RESUMES. With ``--fresh`` the existing
+    checkpoint files are moved aside (never deleted) so the run starts over."""
+    found = _existing_checkpoints(args)
+    if not found:
+        return False
+    if not args.fresh:
+        return True
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    if "optimizer" in found or "fine_tuning" in found:
+        src = _autosave_dir(args)
+        dst = f"{src}.bak-{stamp}"
+        os.replace(src, dst)
+        print(f"  [fresh] moved {os.path.relpath(src, args.out)}/ aside -> "
+              f"{os.path.basename(dst)}/", flush=True)
+    if "mcmc" in found:
+        src = found["mcmc"]
+        dst = f"{src}.bak-{stamp}"
+        os.replace(src, dst)
+        print(f"  [fresh] moved {os.path.basename(src)} aside -> "
+              f"{os.path.basename(dst)}", flush=True)
+    return False
+
+
+def _print_checkpoint_summary(args) -> None:
+    """One line per checkpoint the run is about to resume from."""
+    found = _existing_checkpoints(args)
+    if not found:
+        return
+    from core.optimize.checkpoint import Checkpointer
+    if "optimizer" in found:
+        try:
+            pl = Checkpointer(found["optimizer"]).peek() or {}
+            when = time.strftime("%Y-%m-%d %H:%M:%S",
+                                 time.localtime(float(pl.get("saved_at", 0))))
+            print(f"  [resume] optimizer checkpoint {_AUTOSAVE_DIR}/"
+                  f"{_CHECKPOINT_FILE}: {pl.get('algorithm')} iteration "
+                  f"{pl.get('iteration')}, best loss {pl.get('best_f'):.6g}, "
+                  f"{'COMPLETE' if pl.get('complete') else 'in progress'}, "
+                  f"saved {when}", flush=True)
+        except Exception as exc:  # noqa: BLE001
+            print(f"  [resume] optimizer checkpoint present but unreadable "
+                  f"({type(exc).__name__}: {exc}); it will be refused below "
+                  f"-- pass --fresh to start over", flush=True)
+    for path in found.get("fine_tuning", []):
+        try:
+            pl = Checkpointer(path).peek() or {}
+            print(f"  [resume] fine_tuning stage {os.path.basename(path)}: "
+                  f"{pl.get('algorithm')} iteration {pl.get('iteration')}, "
+                  f"loss {pl.get('best_f'):.6g}, "
+                  f"{'COMPLETE' if pl.get('complete') else 'in progress'}",
+                  flush=True)
+        except Exception as exc:  # noqa: BLE001
+            print(f"  [resume] {os.path.basename(path)} unreadable "
+                  f"({type(exc).__name__})", flush=True)
+    if "mcmc" in found:
+        try:
+            import emcee
+            store = emcee.backends.HDFBackend(found["mcmc"], read_only=True)
+            n = int(store.iteration) if store.initialized else 0
+            print(f"  [resume] MCMC chain {os.path.basename(found['mcmc'])}: "
+                  f"{n} steps stored (walkers x dims {tuple(store.shape)})",
+                  flush=True)
+        except Exception as exc:  # noqa: BLE001
+            print(f"  [resume] MCMC chain present ({type(exc).__name__} while "
+                  f"reading it)", flush=True)
+    print("  (pass --fresh to ignore these and start over)", flush=True)
+
+
+def _write_best_params(path: str, result, header: str) -> None:
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(header if header.endswith("\n") else header + "\n")
+        for k, v in result.fitted.items():
+            fh.write(f"{k} = {float(v):.10g}\n")
+
+
+def _autosave_info(snap, args, complete: bool = False) -> dict:
+    return {"algorithm": snap.algorithm, "iteration": int(snap.iteration),
+            "n_evals": int(snap.n_evals), "loss": float(snap.best_f),
+            "checkpoint": os.path.relpath(snap.path, args.out),
+            "saved_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "complete": bool(complete)}
+
+
+def _provisional_point_outputs(args, obs, snap, write_status, title: str,
+                               stage_dir=None) -> dict:
+    """The deliverables of one optimizer autosave, written where the final
+    ones go (so they simply get overwritten later): best_params.txt, the
+    glade_output .dat, result.png and status.json. Never fatal."""
+    r = snap.result
+    out_dir = stage_dir or args.out
+    t0 = time.perf_counter()          # monotonic: WSL2's wall clock can step
+    rel = os.path.relpath(snap.path, args.out)
+    print(f"\n  [autosave] iteration {snap.iteration}: best loss "
+          f"{snap.best_f:.6g} -> {rel}; writing provisional results ...",
+          flush=True)
+    _write_best_params(
+        os.path.join(out_dir, "best_params.txt"), r,
+        f"# GLADE {r.algorithm} AUTOSAVE -- provisional, iteration "
+        f"{snap.iteration}, the run was still going  backend={args.backend}  "
+        f"loss={r.loss:.8f}")
+    _write_glade_output(args, r, out_dir=out_dir,
+                        note=(f"PROVISIONAL autosave at iteration "
+                              f"{snap.iteration}: the run was still going"))
+    info = _autosave_info(snap, args)
+    if stage_dir is None:
+        write_status(loss=float(r.loss), iterations=int(snap.iteration),
+                     fitted={k: float(v) for k, v in r.fitted.items()},
+                     autosave=info)
+    if _write_triptych(args, r, obs,
+                       f"{title}  ·  autosave, iteration {snap.iteration}  ·  "
+                       f"loss={r.loss:.1f}",
+                       os.path.join(out_dir, "result.png")):
+        if stage_dir is None:
+            write_status(triptych="result.png")
+    print(f"  [autosave] provisional results written "
+          f"({time.perf_counter() - t0:.1f}s); optimizing continues", flush=True)
+    return info
 
 # GPU-batched MCMC ensemble size when MCMC_NWALKERS was left at its default.
 # emcee's StretchMove updates half the ensemble per likelihood call, so the
@@ -531,10 +706,55 @@ def _extend_de(args, cfg, base_dir, write_status, problem):
             except Exception as exc:  # noqa: BLE001
                 print(f"  [warn] frame {it} failed: {exc}", flush=True)
 
+    from core.optimize.checkpoint import Checkpointer
+
+    def on_autosave(snap):
+        r = snap.result
+        t0 = time.perf_counter()
+        rel = os.path.relpath(snap.path, args.out)
+        print(f"\n  [autosave] iteration {snap.iteration}: best weighted loss "
+              f"{snap.best_f:.6g} -> {rel}; writing provisional results ...",
+              flush=True)
+        _write_best_params(
+            os.path.join(args.out, "best_params.txt"), r,
+            f"# GLADE extended-source DE AUTOSAVE -- provisional, iteration "
+            f"{snap.iteration}, the run was still going  loss={r.loss:.8f}")
+        _write_glade_output(args, r, note=(f"PROVISIONAL autosave at iteration "
+                                           f"{snap.iteration}: the run was "
+                                           f"still going"))
+        write_status(loss=float(r.loss), iterations=int(snap.iteration),
+                     fitted={k: float(v) for k, v in r.fitted.items()},
+                     autosave=_autosave_info(snap, args))
+        try:
+            from core.report import make_extend_figure
+            out_png = os.path.join(args.out, "result.png")
+            make_extend_figure(r, output_file=out_png,
+                               suptitle=f"GLADE extended-source autosave  ·  "
+                                        f"iteration {snap.iteration}  ·  "
+                                        f"loss={r.loss:.1f}")
+            write_status(triptych="result.png")
+            print(f"  wrote {out_png}", flush=True)
+        except Exception as exc:  # noqa: BLE001
+            print(f"  [warn] provisional figure failed: {exc}", flush=True)
+        print(f"  [autosave] provisional results written "
+              f"({time.perf_counter() - t0:.1f}s); optimizing continues",
+              flush=True)
+
+    ck = Checkpointer(_autosave_path(args), resume=not args.fresh,
+                      on_save=on_autosave)
     result = optimize(cfg, backend=args.backend, base_dir=base_dir,
-                      on_iteration=on_iter, record_population=False)
+                      on_iteration=on_iter, record_population=False,
+                      checkpoint=ck)
     comp = result.extend_components or []
     _hr("DE result (extended source)")
+    if ck.resumed_iteration:
+        print(f"  resumed from the autosave at iteration {ck.resumed_iteration}",
+              flush=True)
+    write_status(autosave={
+        "algorithm": "DE", "iteration": int(result.de.nit),
+        "loss": float(result.loss),
+        "checkpoint": os.path.relpath(ck.path, args.out),
+        "saved_at": time.strftime("%Y-%m-%d %H:%M:%S"), "complete": True})
     print(f"  best weighted loss : {result.loss:.4f}   iterations: {result.de.nit}",
           flush=True)
     if comp:
@@ -591,10 +811,20 @@ def _extend_mcmc(args, cfg, base_dir, problem, best_x, write_status):
         print(f"  mcmc step {k:4d}/{mcfg.nsteps}   accept={acc:.3f}   "
               f"elapsed {time.time()-t0:.0f}s", flush=True)
 
+    def on_autosave(step, prov):
+        _provisional_mcmc_outputs(args, prov, step, mcfg.nsteps, seeded,
+                                  write_status, label="extended-source MCMC")
+
     try:
         mc_backend = args.backend if args.backend in ("cpu", "glafic", "gpu") else "cpu"
         res = run_mcmc(problem, None, loss_cfg, backend=mc_backend, best_x=best_x,
-                       mcmc_cfg=mcfg, on_step=on_step, extend_spec=spec)
+                       mcmc_cfg=mcfg, on_step=on_step, extend_spec=spec,
+                       autosave_every=cfg.algorithm.get("Iteration_autosave"),
+                       on_autosave=on_autosave)
+        write_status(autosave={"algorithm": "MCMC", "iteration": int(mcfg.nsteps),
+                               "nsteps": int(mcfg.nsteps), "checkpoint": None,
+                               "saved_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                               "complete": True})
         print(f"\n  acceptance = {res.acceptance_fraction:.3f}   "
               f"samples = {res.samples.shape[0]}   ({time.time()-t0:.0f}s)", flush=True)
         if res.acceptance_fraction < 0.01:
@@ -620,7 +850,8 @@ def _extend_mcmc(args, cfg, base_dir, problem, best_x, write_status):
                            "n_samples": int(res.samples.shape[0]),
                            "corner": os.path.basename(_corner) if _corner else None,
                            "trace": os.path.basename(_trace) if _trace else None,
-                           "summary": res.summary})
+                           "summary": res.summary,
+                           "nsteps": int(mcfg.nsteps)})
 
         # MCMC-only: render the posterior-median model + verify it
         if not seeded:
@@ -651,9 +882,11 @@ def _resolved_algorithm(args, cfg) -> str:
         else cfg.algorithm.get("OPTIMIZER", "DE"))
 
 
-def _run_de(args, cfg, obs, problem, loss_cfg):
+def _run_de(args, cfg, obs, problem, loss_cfg, write_status=None):
     from core.optimize import optimize
+    from core.optimize.checkpoint import Checkpointer
     algo = _resolved_algorithm(args, cfg)
+    write_status = write_status or (lambda **_k: None)
     _hr(f"Optimize · {_ALGO_LABEL.get(algo, algo)} "
         f"(backend={args.backend})")
     if args.backend == "gpu":
@@ -679,9 +912,24 @@ def _run_de(args, cfg, obs, problem, loss_cfg):
             except Exception as exc:  # noqa: BLE001
                 print(f"  [warn] frame {it} failed: {exc}", flush=True)
 
+    ck = Checkpointer(
+        _autosave_path(args), resume=not args.fresh,
+        on_save=lambda snap: _provisional_point_outputs(
+            args, obs, snap, write_status, f"GLADE {algo}"))
     result = optimize(cfg, backend=args.backend, on_iteration=on_iter,
-                      record_population=False, algorithm=args.optimizer)
+                      record_population=False, algorithm=args.optimizer,
+                      checkpoint=ck)
     _hr(f"{result.algorithm} result")
+    if ck.resumed_iteration:
+        print(f"  resumed    : from the autosave at iteration "
+              f"{ck.resumed_iteration}", flush=True)
+    write_status(autosave={
+        "algorithm": result.algorithm, "iteration": int(result.de.nit),
+        # DEResult carries no evaluation count; the final checkpoint does
+        "n_evals": int(getattr(result.de, "n_evals", 0) or ck.last_evals or 0),
+        "loss": float(result.loss),
+        "checkpoint": os.path.relpath(ck.path, args.out),
+        "saved_at": time.strftime("%Y-%m-%d %H:%M:%S"), "complete": True})
     print(f"  best loss  : {result.loss:.4f}   iterations: {result.de.nit}", flush=True)
     # BIPOP-CMA-ES reports why the whole search ended (its own per-restart
     # TolFun/TolX are invisible here); DE has no such field.
@@ -768,10 +1016,36 @@ def _run_fine_tuning(args, cfg, obs, problem, loss_cfg, spec, write_status):
         ft_status["stages"].append(entry)
         write_status(fine_tuning=ft_status)
 
+    def autosave_hook(stage, chain, snap):
+        sub = stage if chain is None else f"{stage}_chain{chain}"
+        stage_dir = os.path.join(args.out, f"ft_{sub}")
+        os.makedirs(stage_dir, exist_ok=True)
+        info = _provisional_point_outputs(
+            args, obs, snap, write_status,
+            f"fine_tuning {sub}  {snap.algorithm}", stage_dir=stage_dir)
+        entry = {**info, "stage": stage, "chain": chain,
+                 "dir": os.path.basename(stage_dir)}
+        ft_status["autosave"] = entry
+        # the top-level block too, so the WebUI's state line / provisional
+        # badge follow the pipeline (the figure lives in the stage dir)
+        write_status(fine_tuning=ft_status, autosave=entry)
+
+    if not args.fresh and _existing_checkpoints(args).get("fine_tuning"):
+        print("  [resume] fine_tuning stage checkpoints found: finished "
+              "stages are replayed from their stored results, the "
+              "interrupted one continues from its last autosave", flush=True)
     ft = run_fine_tuning(cfg, backend=args.backend, spec=spec,
                          on_iteration=on_iter, stage_hook=stage_hook,
-                         log=lambda m: print(m, flush=True))
+                         log=lambda m: print(m, flush=True),
+                         checkpoint_dir=_autosave_dir(args),
+                         autosave_hook=autosave_hook,
+                         resume=not args.fresh)
+    ft_status.pop("autosave", None)
 
+    write_status(autosave={
+        "algorithm": "fine_tuning", "iteration": len(ft_status["stages"]),
+        "loss": float(ft.winner.loss), "checkpoint": _AUTOSAVE_DIR + "/",
+        "saved_at": time.strftime("%Y-%m-%d %H:%M:%S"), "complete": True})
     ft_status["winner_chain"] = ft.winner_chain
     ft_status["chains"] = [
         {"chain": ch.chain, "seed_loss": float(ch.seed_loss),
@@ -925,6 +1199,67 @@ def _mcmc_summary_line(name, s, extra: str = "") -> str:
             f"[{s['p16']:.10g}, {s['p84']:.10g}]{extra}\n")
 
 
+#: the corner / trace figures of an MCMC autosave are re-rendered at most
+#: this often (seconds): Iteration_autosave is shared with the optimizer, and
+#: a cadence that is sparse for 20-second DE generations can be every few
+#: sub-second GPU MCMC steps -- the summary and status stay per-cadence
+_MCMC_FIGURE_MIN_INTERVAL = 60.0
+_mcmc_last_figures = [0.0]
+
+
+def _provisional_mcmc_outputs(args, res, step, nsteps, seeded, write_status,
+                              label="MCMC") -> None:
+    """The deliverables of one MCMC autosave (V0.8.2): a provisional
+    mcmc_summary.txt, the corner / trace figures and the status block --
+    all written where the final ones go, so they are simply overwritten."""
+    from core.mcmc import plot_mcmc
+    t0 = time.perf_counter()
+    print(f"\n  [autosave] step {step}/{nsteps}: acceptance "
+          f"{res.acceptance_fraction:.3f}, {res.samples.shape[0]} samples "
+          f"after a burn-in of {res.burnin}; writing the provisional "
+          f"summary ...", flush=True)
+    with open(os.path.join(args.out, "mcmc_summary.txt"), "w",
+              encoding="utf-8") as fh:
+        fh.write(f"# GLADE {label} AUTOSAVE -- provisional at step {step}/{nsteps}, "
+                 f"the chain was still running  backend={args.backend}  "
+                 f"acceptance={res.acceptance_fraction:.4f}\n")
+        fh.write(f"# chain {res.chain.shape} (steps, walkers, dims)  "
+                 f"burnin={res.burnin} (capped at half the chain)  "
+                 f"seed={'yes' if seeded else 'no'}\n")
+        for name, s in res.summary.items():
+            fh.write(_mcmc_summary_line(name, s))
+    suptitle = (f"{label} posterior (provisional, step {step}/{nsteps})"
+                + ("  ·  seeded from DE" if seeded else ""))
+    now = time.perf_counter()
+    if now - _mcmc_last_figures[0] >= _MCMC_FIGURE_MIN_INTERVAL:
+        plots = plot_mcmc(res, args.out, suptitle=suptitle)
+        _mcmc_last_figures[0] = now
+        _c, _t = plots.get("corner"), plots.get("trace")
+        figs = {"corner": os.path.basename(_c) if _c else None,
+                "trace": os.path.basename(_t) if _t else None}
+    else:
+        # keep whatever figures the previous autosave produced
+        figs = {"corner": "mcmc_corner.png"
+                if os.path.isfile(os.path.join(args.out, "mcmc_corner.png")) else None,
+                "trace": "mcmc_trace.png"
+                if os.path.isfile(os.path.join(args.out, "mcmc_trace.png")) else None}
+        print(f"  [autosave] figures kept from the previous autosave "
+              f"(re-rendered at most every {_MCMC_FIGURE_MIN_INTERVAL:.0f}s)",
+              flush=True)
+    write_status(mcmc={"acceptance": res.acceptance_fraction,
+                       "n_samples": int(res.samples.shape[0]),
+                       **figs,
+                       "summary": res.summary,
+                       "provisional_step": int(step), "nsteps": int(nsteps)},
+                 autosave={"algorithm": "MCMC", "iteration": int(step),
+                           "nsteps": int(nsteps),
+                           "checkpoint": os.path.basename(_mcmc_checkpoint_path(args)),
+                           "saved_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                           "complete": False})
+    print(f"  [autosave] provisional MCMC outputs written "
+          f"({time.perf_counter() - t0:.1f}s); sampling continues", flush=True)
+
+
 def _run_mcmc(args, cfg, obs, problem, loss_cfg, best_x, write_status):
     import numpy as np
     from core.mcmc import MCMCConfig, plot_mcmc, run_mcmc
@@ -941,12 +1276,24 @@ def _run_mcmc(args, cfg, obs, problem, loss_cfg, best_x, write_status):
     seeded = best_x is not None
     how = ("seeded from " + ("--seed-params" if args.seed_params else "DE best")
            if seeded else "uniform prior init")
-    ckpt = args.checkpoint or os.path.join(args.out, "mcmc_chain.h5")
+    ckpt = _mcmc_checkpoint_path(args)
     print(f"  walkers={max(mcfg.nwalkers, 2*problem.ndim+2)}  steps={mcfg.nsteps}  "
           f"burnin={mcfg.burnin}  ({how})", flush=True)
     print(f"  checkpoint: {ckpt}", flush=True)
+
+    def on_autosave(step, prov):
+        _provisional_mcmc_outputs(args, prov, step, mcfg.nsteps, seeded,
+                                  write_status)
+
     res = run_mcmc(problem, obs, loss_cfg, backend=args.backend, best_x=best_x,
-                   mcmc_cfg=mcfg, on_step=on_step, checkpoint=ckpt)
+                   mcmc_cfg=mcfg, on_step=on_step, checkpoint=ckpt,
+                   autosave_every=cfg.algorithm.get("Iteration_autosave"),
+                   on_autosave=on_autosave)
+    write_status(autosave={"algorithm": "MCMC", "iteration": int(mcfg.nsteps),
+                           "nsteps": int(mcfg.nsteps),
+                           "checkpoint": os.path.basename(ckpt),
+                           "saved_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                           "complete": True})
     print(f"\n  acceptance = {res.acceptance_fraction:.3f}   "
           f"samples = {res.samples.shape[0]}   ({time.time()-t0:.0f}s)", flush=True)
     print("  posterior (16/50/84 percentiles):", flush=True)
@@ -1012,7 +1359,8 @@ def _run_mcmc(args, cfg, obs, problem, loss_cfg, best_x, write_status):
                        "n_samples": int(res.samples.shape[0]),
                        "corner": os.path.basename(_c) if _c else None,
                        "trace": os.path.basename(_t) if _t else None,
-                       "summary": res.summary})
+                       "summary": res.summary,
+                       "nsteps": int(mcfg.nsteps)})
 
 
 def _verify(args, cfg, obs, loss_cfg, scene, opt_loss, write_status,
@@ -1110,13 +1458,13 @@ def _write_triptych(args, result, obs, suptitle, out, micro_audit=None):
         return False
 
 
-def _write_glade_output(args, result) -> None:
+def _write_glade_output(args, result, out_dir=None, note=None) -> None:
     """Write ``glade_output_<runfolder>.dat`` — a COMPLETE glade input with every
     optimizable parameter pinned at its best-fit value, ready to drop back into
     GLADE. Never fatal: a failure only prints a ``[warn]``."""
     try:
         from core.report import write_glade_output
-        path = write_glade_output(result, args.out)
+        path = write_glade_output(result, out_dir or args.out, note=note)
         print(f"  wrote {os.path.basename(path)}", flush=True)
     except Exception as exc:  # noqa: BLE001
         print(f"  [warn] glade_output export failed: {exc}", flush=True)

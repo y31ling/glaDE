@@ -784,13 +784,45 @@ def run_status(job_id):
     return jsonify(jobs.status(job_id))
 
 
+@app.route("/api/run/<job_id>/resume", methods=["POST"])
+def run_resume(job_id):
+    """Continue an interrupted run from its last optimizer autosave (V0.8.2):
+    the worker is re-spawned into the same job directory and picks the
+    checkpoint up by itself."""
+    try:
+        job = jobs.resume(job_id)
+    except ValueError as exc:
+        status = {"running": 409, "unknown": 404}.get(getattr(exc, "code", ""), 400)
+        return jsonify({"ok": False, "errors": [str(exc)]}), status
+    return jsonify({"ok": True, "job_id": job.id, "terminal": job.terminal,
+                    "mode": job.mode})
+
+
+@app.route("/api/runs/resumable")
+def runs_resumable():
+    """Past runs that hold an autosave / MCMC chain and did not finish."""
+    return jsonify({"ok": True, "runs": jobs.resumable()})
+
+
+_JOB_ID_RE = re.compile(r"^[A-Za-z0-9_\-]+$")
+
+
 @app.route("/api/run/<job_id>/result/<path:fname>")
 def run_result(job_id, fname):
     job = jobs.get(job_id)
-    if job is None:
-        return jsonify({"error": "unknown job"}), 404
-    target = os.path.abspath(os.path.join(job.job_dir, fname))
-    if not target.startswith(os.path.abspath(job.job_dir)) or not os.path.isfile(target):
+    if job is not None:
+        job_dir = job.job_dir
+    else:
+        # not in memory (WebUI restarted, or a run picked from the resume list):
+        # serve straight from runs/<id>/ when that directory exists.
+        if not _JOB_ID_RE.match(job_id):
+            return jsonify({"error": "unknown job"}), 404
+        job_dir = os.path.join(jobs.runs_dir, job_id)
+        if not os.path.isdir(job_dir):
+            return jsonify({"error": "unknown job"}), 404
+    base = os.path.abspath(job_dir)
+    target = os.path.abspath(os.path.join(base, fname))
+    if not target.startswith(base + os.sep) or not os.path.isfile(target):
         return jsonify({"error": "not found"}), 404
     return send_file(target)
 

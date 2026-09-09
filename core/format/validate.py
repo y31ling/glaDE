@@ -370,6 +370,16 @@ def validate(cfg: GladeConfig, backend: Optional[str] = None) -> list[Issue]:
             "chunk_size only affects the batched GPU path; this run is not on "
             "the GPU backend"))
 
+    ia = cfg.algorithm.get("Iteration_autosave")
+    if ia is not None and (isinstance(ia, bool) or not (
+            isinstance(ia, (int, float)) and math.isfinite(ia)
+            and ia >= 0 and float(ia) == int(ia))):
+        issues.append(Issue(
+            ERROR, "bad_iteration_autosave",
+            f"Iteration_autosave = {ia!r}: expected a non-negative integer "
+            f"(iterations between optimizer autosaves; 0 = periodic saves "
+            f"off). Omit it for a quarter of the run."))
+
     opt = cfg.algorithm.get("OPTIMIZER")
     if opt is not None:
         from ..optimize.runner import normalize_algorithm

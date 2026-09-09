@@ -1,6 +1,6 @@
 # GLADE User Manual
 
-**Version V0.8.1 · for the local Linux/WSL2 installation · 2026-09**
+**Version V0.8.2 · for the local Linux/WSL2 installation · 2026-09**
 
 GLADE (*Gravitational Lensing Analysis and Differential Evolution*) is a workbench for
 strong-gravitational-lens modelling. It wraps a modified build of Masamune Oguri's
@@ -15,7 +15,7 @@ gravitational lensing is; every more specialised term (MCMC, corner plot, critic
 curve, χ², parity, …) is explained where it first matters and in the Glossary
 (Appendix A).
 
-> **Scope note.** This manual documents the local V0.8.1 tree running under WSL2
+> **Scope note.** This manual documents the local V0.8.2 tree running under WSL2
 > (Windows Subsystem for Linux). Where an in-repo document lags behind the code,
 > this manual wins.
 
@@ -31,7 +31,7 @@ curve, χ², parity, …) is explained where it first matters and in the Glossar
    — 5.2 [FindImage](#52-the-findimage-tab) · 5.3 [Editor](#53-the-editor-tab) · 5.4 [Clave](#54-the-clave-tab)
 6. [The `.dat` configuration format](#6-the-dat-configuration-format)
 7. [Fitting engines & algorithms](#7-fitting-engines--algorithms)
-   — DE · loss function · backends & GPU batching · MCMC · extended sources · verification · staged fine-tuning
+   — DE · loss function · backends & GPU batching · MCMC · extended sources · verification · staged fine-tuning · autosave & resume
 8. [Understanding run outputs](#8-understanding-run-outputs)
 9. [Command line & Python library](#9-command-line--python-library)
 10. [Numerical accuracy: the `TOL_ROMBERG_JHK` note](#10-numerical-accuracy-the-tol_romberg_jhk-note)
@@ -425,6 +425,9 @@ message.
   terminal; the UI cannot re-attach. Check the terminal window or
   `runs/<job_id>/` on disk. The stream also times out by design after 30 minutes
   with no new output.
+- Since V0.8.2 the log also carries `[autosave]` lines every `Iteration_autosave`
+  iterations, and `[resume]` lines at the top of a resumed run listing the
+  checkpoints it found (§7.10).
 
 ### 5.2.5 The results area
 
@@ -439,6 +442,12 @@ A job can legitimately finish `done` **without** a Result figure (e.g. the best-
 model produced a different number of images than observed; the log then contains
 `[warn] triptych failed: …`). The results area simply stays hidden.
 
+Since V0.8.2 the same figures also appear **while the run is still going**: every
+autosave re-renders `result.png` (and, during MCMC, the corner and trace plots)
+from the best model so far, so you can watch the fit improve instead of waiting
+for the end. Their titles say "autosave" and give the iteration or step — treat
+them as a preview, not as the result (§7.10).
+
 ### 5.2.6 Job execution model — terminals, stopping, concurrency
 
 - Every run gets an id like `260708_153012_a3f1` (`yymmdd_HHMMSS_xxxx`) and its own
@@ -451,6 +460,13 @@ model produced a different number of images than observed; the log then contains
 - **There is no Stop button.** To abort a run, press `Ctrl+C` in (or close) its
   terminal window. The UI's status check notices the dead worker and reports state
   `interrupted` with an explanatory message.
+- **Interrupting is no longer fatal (V0.8.2).** An interrupted job whose directory
+  holds a checkpoint grows a **⟲ Resume** button next to its state chip, and a
+  **⟲ Resume…** picker next to Run lists every unfinished run that can be
+  continued (newest first, with its backend, mode and last autosaved loss).
+  Resuming re-launches the same worker into the same `runs/<id>/` directory and
+  appends to the same `job.log`; a run that is still alive is refused, since two
+  workers in one directory would overwrite each other (§7.10).
 - When the run finishes, the window prints
   `[GLADE job finished — press Enter to close]` and waits — press Enter to close it.
 - **Restarting the WebUI server forgets all jobs**: their status becomes `unknown`
@@ -1036,6 +1052,7 @@ per image), `obs_parity_list` (default 0).
 | `DE_WORKERS` | −1 | CPU worker processes; −1 = all cores. Forced to 1 on the GPU backend. |
 | `EARLY_STOPPING` | True | stop when the best loss stagnates |
 | `EARLY_STOP_PATIENCE` | 30 | consecutive within-tolerance generations required to stop |
+| `Iteration_autosave` | absent = a quarter of the run | iterations between optimizer autosaves (V0.8.2, §7.10): the state is checkpointed to `autosave/checkpoint.pkl` and provisional results (`best_params.txt`, `glade_output_*.dat`, `result.png`, `status.json`) are refreshed. **Applies to every optimizer and to MCMC**, in that algorithm's own progress unit: DE generations, BIPOP-CMA-ES / jSO generations *of the base population*, MCMC steps. Absent ⇒ a quarter of that run's budget (`DE_MAXITER/4`, `CMAES_MAXEVALS/λ_def/4`, `JSO_MAXEVALS/NP_init/4`, `MCMC_NSTEPS/4`), at least 1. `0` = no periodic saves (the finished state is still written once at the end, which is what lets a `de+mcmc` run skip straight to its MCMC phase on resume). Must be a non-negative integer. Aliases `ITERATION_AUTOSAVE` / `iteration_autosave`. |
 
 **Loss (point path)** — the default formula is `Y = LOSS_COEF_A·χ²_pos + LOSS_COEF_B·χ²_mag + penalty`; since V0.8 a `###### Loss` block can replace it outright (§7.2, §7.2.1)
 
@@ -1432,11 +1449,22 @@ existing file is resumed automatically: no history is replayed and no walker is
 re-seeded — emcee's backend stores the current ensemble and RNG state, so the
 continued chain is the chain an uninterrupted run would have produced, and a
 preempted machine loses at most one step. The file carries a `glade_fingerprint`
-attribute hashing the prior bounds, loss config, grid, cosmology and every
-dimension; a fingerprint or `(walkers, ndim)` mismatch is a **hard error** (move the
+attribute hashing the prior bounds, loss config, grid, cosmology, the
+observations, every fixed model value and every dimension; a fingerprint or
+`(walkers, ndim)` mismatch is a **hard error** (move the
 old file aside) instead of two different posteriors quietly spliced together. If the
 target step count is already reached, the run only re-plots and re-summarises.
 Extended-source MCMC is not checkpointed. The feature needs `h5py`.
+
+**Provisional summaries (V0.8.2).** Flushing the chain keeps the *data* safe, but
+you still could not look at a posterior until the run ended. The
+`Iteration_autosave` cadence (§7.10) now applies to MCMC too: every N steps
+(default a quarter of `MCMC_NSTEPS`) GLADE writes a **provisional**
+`mcmc_summary.txt`, corner and trace figures, and a `status.json → mcmc` block
+carrying `provisional_step`. The header says it is provisional and at which
+step, and burn-in is capped at half the chain so far so early figures are not
+empty. Extended-source MCMC gets these summaries as well, though its chain is
+still not checkpointed.
 
 **Moves.** `MCMC_MOVES = 'de'` replaces the default StretchMove with a
 `0.9×DEMove(gamma0=0.10) + 0.1×DEMove(gamma0=1.0)` mixture. StretchMove's acceptance
@@ -1604,6 +1632,112 @@ custom variables must rename them; and from Python, use
 `glade.run_fine_tuning(cfg, backend=...)` — plain `glade.optimize()` runs a
 single stage and only warns about an active `fine_tuning` key.
 
+## 7.10 Autosave and resume (V0.8.2)
+
+Until V0.8.2 a killed optimizer run lost everything — seven hours of generations
+gone with the terminal window. GLADE now checkpoints the optimizer itself, the
+way V0.8 already checkpointed MCMC chains, and writes provisional results along
+the way.
+
+**What an autosave writes.** Every `Iteration_autosave` iterations, into the run
+directory:
+
+| File | Content |
+|---|---|
+| `autosave/checkpoint.pkl` | the complete optimizer state — population and losses, the RNG state, the adaptation memories, the loop counters, the batched-GPU audit gate and chunk size. A pickle of plain numbers and arrays, written to a temporary name and renamed, so a crash mid-write cannot corrupt it. |
+| `best_params.txt` | the best fit *so far*, header marked `AUTOSAVE -- provisional, iteration N` |
+| `glade_output_<run>.dat` | a re-runnable `.dat` of that best fit, with a `PROVISIONAL autosave` comment line |
+| `result.png` | the usual triptych, its title saying "autosave" and the iteration |
+| `status.json` | provisional `loss` / `iterations` / `fitted`, plus an `autosave {algorithm, iteration, n_evals, loss, checkpoint, saved_at, complete}` block and `resume_count` |
+
+They are written where the final files go, so the finished run simply overwrites
+them — nothing to clean up, and the WebUI shows the fit as it improves. The
+header line or figure title is the only thing distinguishing a provisional file
+from a final one; check it before quoting a number from a run you did not watch
+finish.
+
+**The cadence.** `Iteration_autosave = N` counts whatever the run log counts:
+DE generations; BIPOP-CMA-ES / jSO generations of the *base* population (`N × λ_def`
+or `N × NP_init` evaluations, so a restart with a doubled λ does not start saving
+twice as often); MCMC steps. Omit the key for four saves per run. `0` switches
+the periodic saves off but still records the finished state, which is what lets a
+`de+mcmc` run killed during sampling resume straight into its MCMC phase. A
+negative or fractional value is a validation error (`bad_iteration_autosave`).
+
+**Resuming.** There is no flag: re-run the *same command into the same `--out`
+directory* and the worker picks the checkpoint up, printing a `[resume]` line for
+everything it found. In the WebUI an interrupted run grows a **⟲ Resume** button
+next to its state, and a **⟲ Resume…** picker next to Run lists every unfinished
+run that still holds a checkpoint, newest first; a run that is still alive cannot
+be resumed. `--fresh` starts over instead — it renames `autosave/` and
+`mcmc_chain.h5` to `*.bak-<timestamp>` rather than deleting them.
+
+```bash
+source env.sh
+CMD="python webui/runjob.py --backend gpu --mode findimage --out runs/lens_A \
+     --files InputFiles/constants.dat InputFiles/lens.dat"
+
+$CMD                 # Monday: killed after four hours
+$CMD                 # Tuesday: the same command continues from the last autosave
+$CMD --fresh         # ... or set the old attempt aside and start over
+```
+
+The resume is **exact**: the RNG state travels inside the checkpoint, so the
+continued run walks the same trajectory the uninterrupted one would have walked
+(`core/tests/test_checkpoint.py` asserts bit-identical results for DE,
+BIPOP-CMA-ES, jSO and `fine_tuning`). Resuming a run that already finished costs
+nothing — the optimizer sees a completed checkpoint and returns its result at
+once.
+
+**What may change between sessions.** The checkpoint stores a *fingerprint* of
+everything that defines the search: the backend, the algorithm, every `{lo, hi}`
+bound, the observations, every fixed model value, the cost function, the grid,
+the cosmology and the redshifts. Change any of it and the resume is a **hard
+error** telling you to move the file aside or pass `--fresh` — continuing a
+different search inside an old population would give a result belonging to
+neither configuration. Budgets, patience and tolerances, worker counts, the
+plotting keys, `chunk_size`, the `MCMC_*` keys and `Iteration_autosave` itself
+are excluded, so a finished run can be **extended**: raise `DE_MAXITER` /
+`CMAES_MAXEVALS` / `JSO_MAXEVALS` and re-run the same command. A run that
+stopped for another reason continues only once that reason is gone — switch
+`EARLY_STOPPING` off (or raise `EARLY_STOP_PATIENCE`) for a DE early stop, while
+`CMAES_STOP_AT_LOSS` or an exhausted `CMAES_RESTARTS` returns the stored result
+whatever the new budget says. jSO carries on with the population it had already
+shrunk to.
+
+**`fine_tuning` and MCMC.** Every `fine_tuning` stage has its own
+`autosave/ft_*.pkl` and writes its provisional files into its own `ft_*`
+directory; round 1's checkpoint also carries the basin archive its chains are
+seeded from. On a resume the finished stages return their stored results, the
+interrupted one continues, and everything derived — seeds, round-3 boxes, chain
+pruning — is recomputed deterministically. MCMC chains have been flushed every
+step since V0.8 (§7.5.5); the cadence adds a provisional `mcmc_summary.txt` and
+status block, with the corner / trace figures re-rendered at most once a minute
+because MCMC steps can be sub-second. A `de+mcmc` run therefore has two safety
+nets. Extended-source runs are checkpointed on the DE side and get provisional
+MCMC summaries; their chains are still not checkpointed.
+
+**From Python.** `checkpoint=` takes a path or a `Checkpointer`:
+
+```python
+from core.optimize.checkpoint import Checkpointer
+
+ck = Checkpointer("runs/lens_A/autosave/checkpoint.pkl",
+                  every=20,                    # None = a quarter of the run
+                  on_save=lambda snap: print(snap.iteration, snap.best_f))
+result = glade.optimize(cfg, backend="gpu", checkpoint=ck)
+```
+
+`Snapshot.result` is a fully-formed *provisional* `OptResult`, so you can render
+or log anything from it. `glade.run_fine_tuning(..., checkpoint_dir=,
+autosave_hook=, resume=)` and `glade.run_mcmc(..., autosave_every=,
+on_autosave=)` take the same idea.
+
+**The cost.** An autosave renders `result.png` through glafic — a few seconds, in
+the main process between two generations, and the checkpoint is written *before*
+the figure, so nothing can be lost to it. Negligible at the default cadence;
+`Iteration_autosave = 1` on a fast GPU fit would be dominated by the figures.
+
 ---
 
 # 8 Understanding run outputs
@@ -1616,8 +1750,11 @@ Every run — WebUI or CLI — writes into one directory, `runs/<job_id>/`:
 |---|---|---|
 | `job.log` | WebUI runs | the complete terminal transcript (the WebUI's terminal wrapper `tee`s it; headless CLI runs must redirect stdout themselves) |
 | `status.json` | always | machine-readable state + results (§8.2) |
-| `best_params.txt` | DE / extend / amoeba | best-fit parameters (§8.3) |
-| `result.png` | on success | the triptych (point runs, §8.4), the observed/model/residual figure (extend runs, §8.5), or the amoeba triptych |
+| `best_params.txt` | DE / extend / amoeba | best-fit parameters (§8.3); **may be provisional** mid-run — the header line then says `AUTOSAVE -- provisional, iteration N` (§7.10) |
+| `result.png` | on success | the triptych (point runs, §8.4), the observed/model/residual figure (extend runs, §8.5), or the amoeba triptych. **May be provisional** mid-run — the title then says "autosave" and the iteration (§7.10). |
+| `glade_output_<run>.dat` | DE / extend (V0.7) | a re-runnable `.dat` of the best fit; **may be provisional** mid-run — it then carries a `PROVISIONAL autosave` comment line (§7.10) |
+| `autosave/checkpoint.pkl` | optimizer runs (V0.8.2) | the optimizer's complete state; re-running the same command into this directory resumes from it exactly (§7.10). `--fresh` renames the whole `autosave/` directory to `autosave.bak-<time>/`. |
+| `autosave/ft_*.pkl` | `fine_tuning` (V0.8.2) | one checkpoint per stage (`ft_round1.pkl`, `ft_round2_chain2.pkl`, …); round 1's also holds the basin archive (§7.10) |
 | `mcmc_corner.png`, `mcmc_trace.png`, `mcmc_summary.txt` | when MCMC ran | posterior figures + percentile table (§8.6) |
 | `mcmc_chain.h5` | point-source MCMC (V0.8) | emcee's HDF5 backend: flushed every step, and re-running into the same directory resumes from it (§7.5.5) |
 | `mcmc_chain.npy`, `mcmc_tau.npy` | when MCMC ran (V0.8) | the raw untrimmed chain `(steps, walkers, dims)` and the per-parameter integrated autocorrelation time |
@@ -1641,6 +1778,15 @@ after MCMC: `mcmc {acceptance, n_samples, corner, trace, summary}`; extend runs 
 pixel, prior_ext, prior_lens, penalty}`; verification adds `glafic_verify` +
 `scipy_reference` (or `extend_verify`).
 
+Autosave fields (V0.8.2, §7.10): `autosave {algorithm, iteration, n_evals, loss,
+checkpoint, saved_at, complete}` — `complete: false` means the file was written
+by a periodic save and `loss`/`iterations`/`fitted` above it are provisional,
+`true` that it is the finished state. `resume_count` counts how often this run
+directory was resumed. During MCMC, `mcmc.provisional_step` gives the step the
+current summary and figures were made at (absent once the chain is finished),
+and under `fine_tuning`, `fine_tuning.autosave` carries the same block plus
+`stage`, `chain` and the stage's `dir` (it is removed when the pipeline ends).
+
 ## 8.3 `best_params.txt` (and where the numbers live)
 
 Point-source DE:
@@ -1657,6 +1803,18 @@ not log). Extend runs add the `c2calc` total and component breakdown as comments
 Amoeba runs are different: `best_params.txt` holds only `chi^2 = …` and the image
 list — the fitted lens parameters are in glafic's own `<prefix>_optresult.dat`.
 MCMC-only runs write no `best_params.txt` at all (see `mcmc_summary.txt`).
+
+Since V0.8.2 the file may also be an **autosave** written while the run was
+still going; the header says so and names the iteration:
+
+```
+# GLADE DE AUTOSAVE -- provisional, iteration 160, the run was still going  backend=gpu  loss=1.24196500
+```
+
+Those values are the best fit so far and perfectly usable, but they are not the
+run's result: the file is overwritten by the next autosave and finally by the
+real result. `mcmc_summary.txt` is marked the same way
+(`# GLADE MCMC AUTOSAVE -- provisional at step N/M …`). See §7.10.
 
 > ⚠️ **Log vs linear masses.** `best_params.txt` and `status.json → fitted` store
 > masses in M☉ (linear). `mcmc_summary.txt` and the corner-plot axes are in the
@@ -1784,6 +1942,15 @@ python webui/runjob.py \
   existing best fit instead of the uniform prior — a missing name falls back to the
   box centre with a warning, an out-of-box value is clipped loudly. Both flags are
   CLI-only for now.
+- **Automatic resume (V0.8.2).** Re-running the *same command into the same
+  `--out` directory* resumes from whatever checkpoint it finds
+  (`autosave/checkpoint.pkl`, `autosave/ft_*.pkl`, `mcmc_chain.h5`) — the run
+  prints `[resume]` lines for each and continues exactly where it stopped; a
+  finished checkpoint is returned instantly. There is no flag to switch this on.
+  `--fresh` does the opposite: it renames the existing `autosave/` directory and
+  `mcmc_chain.h5` to `*.bak-<timestamp>` (nothing is deleted) and starts over.
+  A configuration change that alters the search itself makes the resume a hard
+  error rather than a spliced run — §7.10 has the rules.
 - `source env.sh` first (or replicate its `PYTHONPATH`/`LD_LIBRARY_PATH`).
 
 ## 9.2 `import glade` — the library facade
@@ -1824,11 +1991,12 @@ Function reference (the essentials):
 |---|---|
 | `load_config(paths, backend=None, with_defaults=True) → (cfg, issues)` | parse + merge + default + validate; bad file *content* never raises (syntax/validation problems become issues — check `has_errors(issues)`), but a missing/unreadable path still raises `OSError`. `issues` print as `[error] file:line: message`. |
 | `lint_text(text, …) → (cfg or None, issues)` | validate one in-memory document (what the Editor would run) |
-| `optimize(cfg, backend="cpu", on_iteration=None, de_overrides=None, base_dir=None) → OptResult` | the DE fit; auto-routes to the extended-source path for extend configs (`base_dir` resolves relative FITS paths). `de_overrides` takes *DEConfig attribute names* (`{"maxiter": 300, "seed": 7}`) and wins over the `.dat`. Raises `ValueError` when nothing is optimizable. |
-| `OptResult` | `.x` (best vector, **search space** — masses log₁₀), `.loss`, `.fitted` (label → physical), `.scene`, `.problem`, `.de` (history), `.mode` (`"point"`/`"extend"`), extend: `.extend_components` |
+| `optimize(cfg, backend="cpu", on_iteration=None, de_overrides=None, base_dir=None, algorithm=None, checkpoint=None) → OptResult` | the fit (DE unless `algorithm` or the `OPTIMIZER` key says otherwise); auto-routes to the extended-source path for extend configs (`base_dir` resolves relative FITS paths). `de_overrides` takes *DEConfig attribute names* (`{"maxiter": 300, "seed": 7}`) and wins over the `.dat`. `checkpoint` (V0.8.2, §7.10) is a path or a `core.optimize.checkpoint.Checkpointer(path, every=None, on_save=None, resume=True)`: the state is autosaved there at the `Iteration_autosave` cadence and an existing file is resumed from exactly (a changed search raises `ValueError`); `on_save` gets a `Snapshot` whose `.result` is a provisional `OptResult`. Raises `ValueError` when nothing is optimizable. |
+| `run_fine_tuning(cfg, backend="cpu", spec=None, on_iteration=None, stage_hook=None, checkpoint_dir=None, autosave_hook=None, resume=True) → FineTuningResult` | the staged pipeline of §7.9. `checkpoint_dir` (V0.8.2) gives every stage its own `ft_<stage>[_chain<n>].pkl` there and makes the whole pipeline resumable; `autosave_hook(stage, chain, snapshot)` fires at each stage autosave, `resume=False` overwrites instead of resuming. |
+| `OptResult` | `.x` (best vector, **search space** — masses log₁₀), `.loss`, `.fitted` (label → physical), `.scene`, `.problem`, `.de` (history), `.mode` (`"point"`/`"extend"`), `.checkpoint` (the `Checkpointer` used, with `.resumed_iteration` and `.saves`; V0.8.2), extend: `.extend_components` |
 | `build_obs(cfg) → ObsData` | observations converted to engine units (arcsec, flip/offset applied) |
 | `make_triptych(result, obs, output_file, …)` / `make_extend_figure(result, output_file, …)` | figures of Chapter 8; `make_triptych` raises if the image count can't be matched; both write small `best*` glafic helper files next to the output |
-| `run_mcmc(problem, obs, loss_cfg, backend="cpu", best_x=None, mcmc_cfg=None, checkpoint=None) → MCMCResult` | `best_x=None` ⇒ MCMC-only (uniform init); `best_x=result.x` ⇒ de+mcmc. `MCMCResult`: `.samples`, `.chain`, `.acceptance_fraction`, `.param_names`, `.summary` (p16/p50/p84 (+`p50_linear`)). |
+| `run_mcmc(problem, obs, loss_cfg, backend="cpu", best_x=None, mcmc_cfg=None, checkpoint=None, autosave_every=None, on_autosave=None) → MCMCResult` | `best_x=None` ⇒ MCMC-only (uniform init); `best_x=result.x` ⇒ de+mcmc. `autosave_every` (V0.8.2, §7.10) = steps between provisional summaries/figures (`None` = a quarter of the chain, `0` = off); `on_autosave(step, MCMCResult)` receives each of them. `MCMCResult`: `.samples`, `.chain`, `.acceptance_fraction`, `.param_names`, `.summary` (p16/p50/p84 (+`p50_linear`)). |
 | `plot_mcmc(mres, out_dir) → {"corner": path, "trace": path}` | writes both figures (a key is missing if that plot failed) |
 | `verify_with_glafic(scene, obs, out_dir, opt_loss=…) → dict` / `verify_extend(result, out_dir)` / `reference_check(scene, obs)` | §7.8; never raise — check `["ok"]` |
 | `set_loss(cfg, loss=None, *, preset=None, target="Loss")` / `get_loss(cfg)` / `clear_loss(cfg)` | set / read / clear this config's cost function (§7.2.1). `loss` may be an expression string, block source, or a plain `def` function whose parameter names are built-in variables (a parameter with a default becomes a constant). Only the **source** travels, so it survives the DE and emcee worker pools; lambdas and REPL-defined functions are rejected. `target="Loss_2"` sets `fine_tuning` round 2. A block set from Python outranks the file's own block. |
@@ -2205,6 +2373,7 @@ tables), `ULIM_JHK 1.0e-8` (integral lower cutoff).
 | 0.7.3 | conditional central-image rule (`center_image_ignore` / `ignore_center_mag` / `ignore_global_mag`); strict `auto_check = 2` gates; `fine_tuning` mode 2 (solo round 2 per substructure); Clave resolution settings (⚙) |
 | 0.8.0 "Crave" | **custom cost functions** — `###### Loss` blocks, the preset registry, the Settings › Cost Function page, the `glade.set_loss` family, the `fine_tuning` 5-tuple; **resumable MCMC** (`mcmc_chain.h5`), `MCMC_MOVES`, `MCMC_INIT_COV`, the auto-sized init ball, tau/ESS diagnostics |
 | 0.8.1 | GPU out-of-memory recovery and the `chunk_size` key; `CMAES_STOP_AT_LOSS`; overhauled Editor templates |
+| 0.8.2 | **optimizer autosave + exact resume** — `Iteration_autosave`, `autosave/checkpoint.pkl`, provisional `best_params.txt`/`result.png`/`glade_output`, automatic CLI resume and `--fresh`, the WebUI ⟲ Resume button/picker, per-stage `fine_tuning` checkpoints and provisional MCMC summaries (§7.10) |
 
 Full changelogs: `Update.txt` (Chinese) and `update_en.txt` (English).
 
@@ -2258,5 +2427,5 @@ their own citation requests if used prominently.
 
 ---
 
-*GLADE manual · V0.8.1 · generated 2026-09 · English edition (中文版:
+*GLADE manual · V0.8.2 · generated 2026-09 · English edition (中文版:
 `GLADE_Manual_zh.md`)*

@@ -471,6 +471,11 @@ ALGORITHM_KEYS = (
     # core/optimize/fine_tuning.py.
     "fine_tuning", "fine_tuning_top_k", "fine_tuning_diversity",
     "CONSTRAINT_SIGMA",
+    # Iteration_autosave (V0.8.2): checkpoint the optimizer state and write
+    # provisional deliverables every N iterations (DE generations, CMA-ES /
+    # jSO base-population generations, MCMC steps). Absent = a quarter of
+    # the run; 0 = periodic saves off (the finished state is still recorded).
+    "Iteration_autosave",
     "PENALTY_COEFFICIENT", "Draw_Graph", "draw_interval", "PRINT_INTERVAL",
     "COMPARE_GRAPH", "SHOW_2SIGMA", "OUTPUT_PREFIX", "glafic_verified",
     "MCMC_ENABLED", "MCMC_NWALKERS", "MCMC_NSTEPS", "MCMC_BURNIN", "MCMC_THIN",
@@ -501,7 +506,10 @@ SCALAR_ALIASES = {"lambda": "lambda_cosmo",
                   "GPU_CHUNK_SIZE": "chunk_size",
                   "FINE_TUNING": "fine_tuning",
                   "FINE_TUNING_TOP_K": "fine_tuning_top_k",
-                  "FINE_TUNING_DIVERSITY": "fine_tuning_diversity"}
+                  "FINE_TUNING_DIVERSITY": "fine_tuning_diversity",
+                  "ITERATION_AUTOSAVE": "Iteration_autosave",
+                  "iteration_autosave": "Iteration_autosave",
+                  "Iteration_Autosave": "Iteration_autosave"}
 
 # Hard-required for a runnable config (no defaults).
 REQUIRED_OBS_KEYS = OBS_ARRAY_KEYS

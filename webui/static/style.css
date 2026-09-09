@@ -110,12 +110,22 @@ button { font-family: inherit; color: inherit; cursor: pointer; }
   padding: 10px 24px; border-radius: 6px; font-size: 14px; font-weight: 600; }
 .run-btn:hover:not(:disabled) { background: var(--accent2); }
 .run-btn:disabled { opacity: .4; cursor: not-allowed; }
+/* secondary action next to ▶ Run (autosave / resume, V0.8.2) */
+.run-btn.ghost { background: transparent; border: 1px solid var(--border);
+  color: var(--fg-dim); font-weight: 500; padding: 9px 16px; }
+.run-btn.ghost:hover:not(:disabled) { background: var(--bg4); color: var(--fg);
+  border-color: var(--accent2); }
 
 .term-head { border-radius: 6px 6px 0 0; }
 .term-state { font-size: 11px; }
 .term-state.running { color: var(--gold); }
 .term-state.done { color: var(--green); }
 .term-state.error { color: var(--red); }
+.resume-inline { margin-left: 8px; padding: 1px 8px; font-size: 11px;
+  border: 1px solid var(--accent2); border-radius: 10px;
+  background: transparent; color: var(--accent2); line-height: 1.5; }
+.resume-inline:hover { background: var(--accent); border-color: var(--accent);
+  color: var(--on-accent); }
 .terminal {
   flex: 1; min-height: 0; margin: 0; overflow: auto; padding: 10px 12px;
   background: var(--term-bg); color: var(--term-fg); font-family: "Cascadia Code", Consolas, monospace;
@@ -126,6 +136,27 @@ button { font-family: inherit; color: inherit; cursor: pointer; }
 .result-fig { margin: 0; text-align: center; }
 .result-fig figcaption { font-size: 12px; color: var(--fg-dim); margin-bottom: 4px; }
 .result-area img { max-width: 100%; border: 1px solid var(--border); border-radius: 6px; }
+.result-provisional { align-self: center; font-size: 11.5px; color: var(--gold);
+  border: 1px dashed var(--gold); border-radius: 10px; padding: 2px 10px; }
+
+/* resume list (modal) */
+.resume-list { display: flex; flex-direction: column; gap: 8px;
+  max-height: 46vh; overflow: auto; }
+.resume-row { display: flex; align-items: center; gap: 12px; padding: 8px 10px;
+  background: var(--bg2); border: 1px solid var(--border); border-radius: 6px; }
+.resume-info { flex: 1; min-width: 0; }
+.resume-id { font-family: monospace; font-size: 12.5px; }
+.resume-state { margin-left: 8px; font-family: inherit; font-size: 11px;
+  color: var(--red); }
+.resume-state.run { color: var(--gold); }
+.resume-meta { font-size: 11.5px; color: var(--fg-dim); margin-top: 2px;
+  overflow-wrap: anywhere; }
+.resume-sub { font-size: 11.5px; color: var(--gold); margin-top: 2px; }
+.resume-go { padding: 5px 14px; border-radius: 4px; border: 1px solid var(--accent);
+  background: var(--accent); color: var(--on-accent); font-size: 12px; }
+.resume-go:hover { background: var(--accent2); border-color: var(--accent2); }
+.resume-running { font-size: 11.5px; color: var(--fg-dim); }
+.resume-empty { font-size: 13px; color: var(--fg-dim); }
 .hidden { display: none !important; }
 
 /* terminal wrapper (swapped out for the settings panel) */

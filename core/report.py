@@ -26,6 +26,34 @@ from .plot import (
 )
 
 
+# glafic keeps the output prefix in a fixed 100-char C buffer (glafic.h);
+# a longer one is a buffer overflow that aborts the whole process -- which,
+# mid-run, would take an autosaving optimizer down with it.
+_MAX_PREFIX = 90
+
+
+_TMP_PREFIX_DIR: Optional[str] = None
+
+
+def _safe_prefix(prefix: str) -> str:
+    """A prefix glafic can hold: the given one, else a relative spelling of
+    it, else a short temp-dir prefix (one directory per process, reused; its
+    ``_crit.dat`` is read back from wherever it lands)."""
+    global _TMP_PREFIX_DIR
+    if len(prefix) <= _MAX_PREFIX:
+        return prefix
+    try:
+        rel = os.path.relpath(prefix)
+        if len(rel) <= _MAX_PREFIX and not rel.startswith(".."):
+            return rel
+    except ValueError:
+        pass
+    if _TMP_PREFIX_DIR is None or not os.path.isdir(_TMP_PREFIX_DIR):
+        import tempfile
+        _TMP_PREFIX_DIR = tempfile.mkdtemp(prefix="glade_crit_")
+    return os.path.join(_TMP_PREFIX_DIR, "best")
+
+
 def compute_crit_curves(scene, prefix: str):
     """Drive glafic.writecrit for *scene* and read back the critical/caustic
     segments. Always uses glafic (the engine that emits crit curves); returns
@@ -34,6 +62,7 @@ def compute_crit_curves(scene, prefix: str):
         import glafic  # noqa: PLC0415
     except Exception:
         return [], []
+    prefix = _safe_prefix(prefix)
     try:
         glafic.init(scene.omega, scene.lam, scene.weos, scene.hubble, prefix,
                     scene.xmin, scene.ymin, scene.xmax, scene.ymax,
@@ -73,6 +102,7 @@ def mag_at_points(scene, points, prefix: str):
         import glafic  # noqa: PLC0415
     except Exception:
         return None
+    prefix = _safe_prefix(prefix)
     try:
         glafic.init(scene.omega, scene.lam, scene.weos, scene.hubble, prefix,
                     scene.xmin, scene.ymin, scene.xmax, scene.ymax,
@@ -290,8 +320,12 @@ def make_triptych(opt_result: OptResult,
 # --------------------------------------------------------------------------- #
 
 def write_glade_output(opt_result: OptResult, output_dir: str,
-                       filename: Optional[str] = None) -> str:
+                       filename: Optional[str] = None,
+                       note: Optional[str] = None) -> str:
     """Write the best-fit model back out as a COMPLETE glade input file.
+
+    ``note`` (V0.8.2) adds one comment line under the header -- the autosave
+    path uses it to mark a provisional, mid-run export as such.
 
     Every ``{lo, hi}`` (and shared-variable) parameter is pinned at its fitted
     value; everything else (cosmology, grid, observations, algorithm settings)
@@ -349,8 +383,10 @@ def write_glade_output(opt_result: OptResult, output_dir: str,
         f"  backend={opt_result.backend}  loss={opt_result.loss:.10g}",
         "# Every optimizable parameter is FIXED at its best-fit value; feed",
         "# this file back to GLADE (Calcimage / verification / re-search).",
-        "",
     ]
+    if note:
+        lines.append(f"# {note}")
+    lines.append("")
     section_titles = (
         ("cosmology", "cosmology"), ("grid", "grid window"),
         ("redshifts", "redshifts"), ("source", "source"),

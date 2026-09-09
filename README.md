@@ -7,10 +7,10 @@ wraps a modified `glafic2` CPU engine, a backend-agnostic optimizer (`core/`)
 and the `Rhongomyniad` GPU lens engine behind a browser UI, a CLI and a Python
 library.
 
-> **Current release: V0.8.1.** The loss function is fully customisable — build
-> it in the WebUI's Settings dialog or write it into the input file as a
-> `###### Loss` block. MCMC can resume from a checkpoint, and a GPU
-> out-of-memory now recovers instead of quietly ruining a run.
+> **Current release: V0.8.2.** Every optimizer (DE, BIPOP-CMA-ES, jSO) and the
+> MCMC now autosave: the run's state and its provisional results are written
+> every `Iteration_autosave` iterations, and an interrupted run resumes from
+> that point — from the WebUI or the CLI — exactly where it left off.
 
 Changelogs: [中文](Update.txt) / [English](update_en.txt).
 User manual: [English](manual/GLADE_Manual_en.md) / [中文](manual/GLADE_Manual_zh.md).
@@ -154,6 +154,7 @@ working PyTorch/CUDA setup.
 
 | version | comments |
 |:---|:---|
+| 0.8.2 | Optimizer autosave and exact resume (`Iteration_autosave`, `--fresh`, the WebUI Resume button), provisional results written mid-run. |
 | 0.8.1 | GPU out-of-memory recovery and the `chunk_size` key, `CMAES_STOP_AT_LOSS`, and an overhauled Editor template panel. |
 | 0.8.0-Crave | Fully customisable loss functions (`###### Loss` blocks and WebUI presets), resumable MCMC with faster high-dimensional mixing, per-round losses for `fine_tuning`. |
 | 0.7.3 | Conditional central-image rules, a stricter `auto_check` gate, per-round `fine_tuning` figures and a Clave resolution setting. |

@@ -1,3 +1,16 @@
+V0.8.2
+
+- The optimizer now autosaves: every N iterations it writes a checkpoint and
+  refreshes a provisional best_params.txt, result figure and glade_output, so a
+  long run can be watched as it improves.
+- An interrupted run is no longer lost: press Resume in the WebUI, or re-run the
+  same command into the same run directory, and it continues from the
+  checkpoint with results bit-identical to an uninterrupted run.
+- The new .dat key Iteration_autosave sets the interval (omit it for four saves
+  per run, 0 = only the final state), and --fresh renames the old checkpoints
+  aside and starts over.
+
+
 V0.8.1
 
 - A GPU out-of-memory no longer masquerades as a converged fit: the new .dat

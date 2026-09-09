@@ -325,6 +325,11 @@ class BatchedGPUObjective:
         chunk, chunk_origin = resolve_chunk(
             cfg, any(name in _SCHRAMM for name, _ in opt_lenses),
             fp32_fields=(dt_grid == torch.float32))
+        # a resumed run starts at the chunk its predecessor had settled on
+        # after any OOM halving (pure batching: losses are unaffected)
+        hint = getattr(self, "_chunk_hint", None)
+        if hint and int(hint) < chunk:
+            chunk, chunk_origin = int(hint), "checkpoint"
         if prec != 64:
             desc = ("fp32 fields + fp64 Newton refine" if prec == 48
                     else "full fp32")
@@ -1221,6 +1226,26 @@ class BatchedGPUObjective:
             m = float(np.min(loss))
             if m < self._gate_best:
                 self._gate_best = m
+
+    # -- checkpoint hooks (V0.8.2) --------------------------------------------
+    def state_dict(self) -> dict:
+        """Per-run state an optimizer checkpoint must carry for an exact
+        resume: the gate-1 reference (the best loss of any completed
+        generation, which decides which candidates get micro-audited) and the
+        chunk size the run had settled on."""
+        return {"gate_best": float(self._gate_best),
+                "chunk": (int(self._cache["chunk"]) if self._cache else
+                          getattr(self, "_chunk_hint", None))}
+
+    def load_state_dict(self, state: dict) -> None:
+        gb = state.get("gate_best")
+        if gb is not None:
+            self._gate_best = float(gb)
+        chunk = state.get("chunk")
+        if chunk:
+            self._chunk_hint = int(chunk)
+            if self._cache is not None and int(chunk) < self._cache["chunk"]:
+                self._cache["chunk"] = int(chunk)
 
 
 def _as_log10(mass_slot, values):

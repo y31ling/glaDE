@@ -37,6 +37,7 @@ _EXEC_ONLY_KEYS = frozenset({
     "Draw_Graph", "draw_interval", "COMPARE_GRAPH", "SHOW_2SIGMA",
     "glafic_verified", "OUTPUT_PREFIX",
     "MCMC_MOVES", "MCMC_INIT_COV",
+    "Iteration_autosave",          # V0.8.2 optimizer-autosave cadence
 })
 
 
@@ -413,8 +414,16 @@ def _cov_init(path: str, x0, lo, hi, nwalkers, rng, logp_fn, ndim):
                    lo, hi)
 
 
-def _target_fingerprint(problem: OptProblem, backend: str, loss_cfg) -> str:
-    """16 hex chars over everything that defines the sampled distribution."""
+def _target_fingerprint(problem: OptProblem, backend: str, loss_cfg,
+                        legacy: bool = False) -> str:
+    """16 hex chars over everything that defines the sampled distribution.
+
+    Since V0.8.2 this also covers the observations and every fixed model
+    value (components, source) -- the likelihood is a function of them, so a
+    chain sampled against edited data must not be continued. ``legacy=True``
+    reproduces the V0.8.0/0.8.1 hash so chains written before this change
+    still resume (their file is re-stamped with the new hash on resume).
+    """
     import hashlib
     cfg = problem.cfg
     algo = {k: v for k, v in cfg.algorithm.items() if k not in _EXEC_ONLY_KEYS}
@@ -426,6 +435,12 @@ def _target_fingerprint(problem: OptProblem, backend: str, loss_cfg) -> str:
              repr(sorted(getattr(cfg, "cosmology", {}).items())),
              repr(sorted(getattr(cfg, "redshifts", {}).items())),
              repr(loss_cfg)]
+    if not legacy:
+        parts += [repr(sorted(getattr(cfg, "obs", {}).items())),
+                  repr(sorted(getattr(cfg, "source", {}).items()))]
+        parts += [f"{c.index}|{c.name}|{c.type}|{c.z!r}|{list(c.params)!r}|"
+                  f"{getattr(c, 'category_override', None)!r}"
+                  for c in getattr(cfg, "components", [])]
     parts += [f"{d.label}|{d.lo!r}|{d.hi!r}|{int(bool(d.log))}"
               for d in problem.dims]
     return hashlib.sha1("\n".join(parts).encode()).hexdigest()[:16]
@@ -450,17 +465,50 @@ def _write_fingerprint(path: str, fp: str) -> None:
         pass       # never let bookkeeping stop a run that is otherwise fine
 
 
+def _build_result(sampler, problem: OptProblem, cfg: MCMCConfig, best_x,
+                  total: int, burnin: int) -> MCMCResult:
+    """An MCMCResult from the sampler's chain so far (``total`` steps)."""
+    samples = sampler.get_chain(discard=burnin, thin=cfg.thin, flat=True)
+    chain = sampler.get_chain()
+    accept = float(np.mean(sampler.acceptance_fraction))
+
+    is_log = [d.log for d in problem.dims]
+    summary = {}
+    for i, d in enumerate(problem.dims):
+        col = samples[:, i]
+        p16, p50, p84 = np.percentile(col, [16, 50, 84])
+        entry = {"p16": float(p16), "p50": float(p50), "p84": float(p84)}
+        if d.log:  # report mass-like in linear units too
+            entry["p50_linear"] = float(10.0 ** p50)
+        summary[d.label] = entry
+
+    return MCMCResult(samples=samples, chain=chain, acceptance_fraction=accept,
+                      param_names=[d.label for d in problem.dims], is_log=is_log,
+                      burnin=burnin,
+                      de_truth=(np.asarray(best_x, dtype=float) if best_x is not None else None),
+                      summary=summary)
+
+
 def run_mcmc(problem: OptProblem, obs: ObsData, loss_cfg,
              backend: str = "cpu",
              best_x: Optional[np.ndarray] = None,
              mcmc_cfg: Optional[MCMCConfig] = None,
              on_step: Optional[Callable[[int, object], None]] = None,
              extend_spec=None,
-             checkpoint: Optional[str] = None) -> MCMCResult:
+             checkpoint: Optional[str] = None,
+             autosave_every: Optional[int] = None,
+             on_autosave: Optional[Callable[[int, MCMCResult], None]] = None
+             ) -> MCMCResult:
     """Run emcee. For an extended-source problem (``problem.extend_mode`` with an
     ``extend_spec``), the likelihood is ``-0.5 * weighted c2calc loss`` — glafic
     via a fork pool on CPU, or Rhongomyniad on GPU (vectorized over walkers when
     the config allows); otherwise the point-source ``ml_loss`` path is used.
+
+    ``on_autosave(step, result)`` (V0.8.2) receives a provisional
+    :class:`MCMCResult` -- the chain so far, burn-in capped at half of it --
+    every ``autosave_every`` steps (``None`` = a quarter of ``MCMC_NSTEPS``,
+    ``0`` = never), so the caller can write intermediate summaries and
+    figures; the chain itself is already flushed per step by ``checkpoint``.
 
     ``checkpoint`` is an HDF5 path. Every accepted step is flushed to it, and a
     later call pointed at the same file resumes from the last one — a run killed
@@ -501,7 +549,8 @@ def run_mcmc(problem: OptProblem, obs: ObsData, loss_cfg,
                     f"is ({nwalkers}, {ndim}); the .dat changed since it was "
                     f"written. Move the file aside to start over.")
             old = _read_fingerprint(checkpoint)
-            if old is not None and old != fp:
+            legacy_fp = _target_fingerprint(problem, backend, loss_cfg, legacy=True)
+            if old is not None and old not in (fp, legacy_fp):
                 raise ValueError(
                     f"checkpoint {checkpoint} was written against target {old} "
                     f"but this config is {fp}: the prior, backend or loss changed. "
@@ -692,16 +741,34 @@ def run_mcmc(problem: OptProblem, obs: ObsData, loss_cfg,
                   flush=True)
 
     remaining = max(0, int(cfg.nsteps) - done)
+    save_every = (max(1, int(cfg.nsteps) // 4) if autosave_every is None
+                  else max(0, int(autosave_every)))
+    if on_autosave is not None and save_every and remaining:
+        print(f"[mcmc] provisional summary / figures every {save_every} steps "
+              f"(Iteration_autosave)", flush=True)
     try:
         if remaining == 0:
             print(f"[mcmc] checkpoint already holds {done} steps; nothing to do.",
                   flush=True)
-        elif on_step is not None:
+        elif on_step is not None or on_autosave is not None:
             every = max(1, remaining // 50)
             for k, _state in enumerate(sampler.sample(init, iterations=remaining),
                                        start=1):
-                if k == 1 or k % every == 0 or k == remaining:
-                    on_step(done + k, sampler)
+                step = done + k
+                if on_step is not None and (k == 1 or k % every == 0
+                                            or k == remaining):
+                    on_step(step, sampler)
+                if (on_autosave is not None and save_every
+                        and step % save_every == 0 and step < int(cfg.nsteps)):
+                    try:
+                        # burn-in capped at half the chain so an early
+                        # autosave still has samples to summarize
+                        prov = _build_result(sampler, problem, cfg, best_x, step,
+                                             min(int(cfg.burnin), step // 2))
+                        on_autosave(step, prov)
+                    except Exception as exc:  # noqa: BLE001 - best-effort
+                        print(f"[mcmc] [warn] autosave at step {step} failed: "
+                              f"{type(exc).__name__}: {exc}", flush=True)
         else:
             sampler.run_mcmc(init, remaining, progress=cfg.progress)
     finally:
@@ -714,22 +781,4 @@ def run_mcmc(problem: OptProblem, obs: ObsData, loss_cfg,
     if burnin != int(cfg.burnin):
         print(f"[mcmc] [warn] burnin {cfg.burnin} >= chain length {total}; "
               f"using {burnin} so the summary is not empty", flush=True)
-    samples = sampler.get_chain(discard=burnin, thin=cfg.thin, flat=True)
-    chain = sampler.get_chain()
-    accept = float(np.mean(sampler.acceptance_fraction))
-
-    is_log = [d.log for d in problem.dims]
-    summary = {}
-    for i, d in enumerate(problem.dims):
-        col = samples[:, i]
-        p16, p50, p84 = np.percentile(col, [16, 50, 84])
-        entry = {"p16": float(p16), "p50": float(p50), "p84": float(p84)}
-        if d.log:  # report mass-like in linear units too
-            entry["p50_linear"] = float(10.0 ** p50)
-        summary[d.label] = entry
-
-    return MCMCResult(samples=samples, chain=chain, acceptance_fraction=accept,
-                      param_names=[d.label for d in problem.dims], is_log=is_log,
-                      burnin=burnin,
-                      de_truth=(np.asarray(best_x, dtype=float) if best_x is not None else None),
-                      summary=summary)
+    return _build_result(sampler, problem, cfg, best_x, total, burnin)

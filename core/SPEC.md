@@ -74,7 +74,7 @@ Multiple assignments to the **same name within one file** is an error.
   `LOSS_PENALTY_PL`, `CONSTRAINT_SIGMA`,
   `Draw_Graph`, `draw_interval`, `COMPARE_GRAPH`, `SHOW_2SIGMA`,
   `OUTPUT_PREFIX`, `MCMC_*`, `gpu_precision`, `chunk_size`, `abs_mag`,
-  `mag_trend_coef`,
+  `mag_trend_coef`, `Iteration_autosave` (V0.8.2, see "Autosave and resume"),
   `fine_tuning`, `fine_tuning_top_k`, `fine_tuning_diversity`,
   `center_image_ignore`, `ignore_center_mag`, `ignore_global_mag`
   (V0.7.3 selection rule: the image nearest the macro-lens centre is dropped
@@ -321,9 +321,88 @@ Multiple assignments to the **same name within one file** is an error.
   `webui/runjob.py --checkpoint`, default `<run dir>/mcmc_chain.h5` — flushes
   every step to HDF5 and resumes an existing file automatically, replaying no
   history and re-seeding no walker. The file carries a `glade_fingerprint`
-  attribute hashing the prior, loss, grid, cosmology and every dimension;
-  a fingerprint or `(nwalkers, ndim)` mismatch is a hard error rather than two
-  posteriors spliced together. Requires `h5py`.
+  attribute hashing the prior, loss, grid, cosmology, the observations, every
+  fixed model value and every dimension (V0.8.2 widened it; a chain written by
+  V0.8.0/0.8.1 still resumes and is re-stamped); a fingerprint or
+  `(nwalkers, ndim)` mismatch is a hard error rather than two posteriors
+  spliced together. Requires `h5py`.
+
+### Autosave and resume (V0.8.2)
+
+* `Iteration_autosave = <int >= 0>` (aliases `ITERATION_AUTOSAVE`,
+  `iteration_autosave`, `Iteration_Autosave`) — iterations between optimizer
+  autosaves. The unit is the algorithm's own progress unit as printed in the
+  run log: DE generations; BIPOP-CMA-ES / jSO generations **of the base
+  population** (internally `every x lambda_def` / `every x NP_init`
+  evaluations, so a doubled-lambda restart keeps the same evaluation cadence);
+  MCMC steps. Absent = a quarter of the run (`DE_MAXITER/4`,
+  `CMAES_MAXEVALS/lambda_def/4`, `JSO_MAXEVALS/NP_init/4`, `MCMC_NSTEPS/4`,
+  at least 1). `0` = periodic saves off — the finished state is still written
+  once at the end. Negative or non-integer = `bad_iteration_autosave` (ERROR).
+* Each autosave writes, into the run directory, exactly the files the final
+  result overwrites again:
+  * `autosave/checkpoint.pkl` — the complete optimizer state (population and
+    energies, RNG state, adaptation memories, loop counters, plus the batched
+    GPU audit gate and chunk size). A pickle of plain Python/numpy values, no
+    class instances; written to `*.tmp` and `os.replace`d, so no torn file.
+  * `best_params.txt` — header `# GLADE <algo> AUTOSAVE -- provisional,
+    iteration N, ...`
+  * `glade_output_<run>.dat` — carries a `PROVISIONAL autosave` comment line
+  * `result.png` — the title says autosave + iteration
+  * `status.json` — provisional `loss`, `iterations`, `fitted`, plus
+    `autosave {algorithm, iteration, n_evals, loss, checkpoint, saved_at,
+    complete}` and `resume_count`.
+* Exactness: the RNG state is part of the checkpoint, so a resumed run walks
+  the same trajectory the uninterrupted run would have walked — bit-identical
+  results (asserted by `core/tests/test_checkpoint.py`).
+* Fingerprint: the checkpoint hashes backend, algorithm, every search dimension
+  and its bounds, the observations, every fixed model value (components and
+  source), the loss definition, grid, cosmology, redshifts, and every
+  algorithm key EXCEPT the execution-only ones (`EXEC_ONLY_KEYS` in
+  `core/optimize/checkpoint.py`: budgets, patience/tolerances, workers,
+  plotting keys, `chunk_size`, `MCMC_*`, `Iteration_autosave` itself). Any
+  fingerprinted change (a bound, `DE_POPSIZE`, `DE_SEED`, the backend, the
+  loss, ...) — and likewise a different algorithm or population shape — makes
+  the resume a hard `ValueError` telling the user to move the file aside or
+  pass `--fresh`, never a silently spliced run. Execution-only keys may change,
+  so a **finished** run resumed with a larger `DE_MAXITER` / `CMAES_MAXEVALS` /
+  `JSO_MAXEVALS` simply continues (jSO continues with its already-shrunk
+  population; BIPOP-CMA-ES continues with the next restart). A run that
+  stopped for another reason continues only when that reason is gone: a DE
+  early stop is lifted by `EARLY_STOPPING = False` or a raised
+  `EARLY_STOP_PATIENCE`; `CMAES_STOP_AT_LOSS` / exhausted `CMAES_RESTARTS`
+  still return the stored result at once.
+* Resume is automatic: re-running the same worker command into the same run
+  directory (`webui/runjob.py --out runs/<id> ...`) picks the checkpoint up and
+  prints `[resume] ...` lines for what it found. `--fresh` moves the existing
+  `autosave/` directory and `mcmc_chain.h5` aside as `*.bak-<timestamp>` (never
+  deleted) and starts over. A checkpoint marked complete returns instantly, so
+  a `de+mcmc` run killed during MCMC resumes straight into its MCMC phase.
+* `fine_tuning`: every stage gets its own `autosave/ft_<stage>[_chain<n>].pkl`
+  and writes its provisional files into that stage's `ft_*` directory; round
+  1's checkpoint also carries the basin archive (it is fed by a per-generation
+  callback a resumed run does not replay). Finished stages return their stored
+  result at once; the interrupted one continues from its last autosave and
+  everything derived (seeds, boxes, pruning) is recomputed deterministically.
+* MCMC: the chain itself is already flushed every step to `mcmc_chain.h5`
+  (V0.8, above). The `Iteration_autosave` cadence additionally writes a
+  provisional `mcmc_summary.txt` (header says provisional; burn-in capped at
+  half the chain so far), `mcmc_corner.png`, `mcmc_trace.png` (the figures
+  are re-rendered at most once a minute -- the cadence is shared with the
+  optimizer and MCMC steps can be sub-second), and the `status.json` `mcmc`
+  block with `provisional_step`. Extended-source DE runs
+  are checkpointed and get a provisional figure too; extended-source MCMC gets
+  the provisional summaries but, as before, no chain checkpoint.
+* Library API: `glade.optimize(cfg, backend, ..., checkpoint=path_or_Checkpointer)`;
+  `Checkpointer(path, every=None, on_save=callable, resume=True)`;
+  `Snapshot.result` is a provisional `OptResult`; `OptResult.checkpoint` (with
+  `.resumed_iteration`, `.saves`);
+  `run_fine_tuning(..., checkpoint_dir=, autosave_hook=(stage, chain, snapshot), resume=)`;
+  `run_mcmc(..., autosave_every=, on_autosave=(step, MCMCResult))`.
+* Cost: an autosave renders `result.png` through glafic (a few seconds), in the
+  main process between generations — the checkpoint is written first, so a
+  pathological model that aborts the C binding costs nothing. The default
+  quarter-run cadence makes this negligible.
 
 ### Cost function (`######` Loss blocks, V0.8)
 

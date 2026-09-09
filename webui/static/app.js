@@ -112,6 +112,23 @@ const I18N = {
     "fi.hint_cmaes": "BIPOP restart CMA-ES.",
     "fi.hint_jso": "jSO — adaptive Differential Evolution.",
     "fi.save": "Save",
+    "fi.state_interrupted": "interrupted",
+    "fi.state_error": "error",
+    "fi.state_ended": "ended",
+    "fi.state_autosaved": "running · autosaved at iteration {0} · loss {1}",
+    "fi.state_autosaved_nl": "running · autosaved at iteration {0}",
+    "fi.resume": "\u27f2 Resume",
+    "fi.resume_open": "\u27f2 Resume\u2026",
+    "fi.resume_title": "Resume an interrupted run",
+    "fi.resume_hint": "Continue an interrupted run from its last autosave",
+    "fi.resume_action": "Resume",
+    "fi.resume_running": "running",
+    "fi.resume_failed": "Resume failed",
+    "fi.resume_none": "No interrupted run with an autosave was found.",
+    "fi.last_autosave": "last autosave",
+    "fi.autosave_iter": "iteration {0}",
+    "fi.resumed_n": "resumed {0}\u00d7",
+    "fi.provisional": "provisional (autosave at iteration {0})",
     "common.refresh": "Refresh",
     "common.cancel": "Cancel",
     "common.ok": "OK",
@@ -263,6 +280,23 @@ const I18N = {
     "fi.hint_cmaes": "BIPOP 重启 CMA-ES。",
     "fi.hint_jso": "jSO — 自适应差分进化。",
     "fi.save": "保存",
+    "fi.state_interrupted": "已中断",
+    "fi.state_error": "错误",
+    "fi.state_ended": "已结束",
+    "fi.state_autosaved": "运行中 · 已在第 {0} 次迭代自动保存 · 损失 {1}",
+    "fi.state_autosaved_nl": "运行中 · 已在第 {0} 次迭代自动保存",
+    "fi.resume": "\u27f2 恢复运行",
+    "fi.resume_open": "\u27f2 恢复运行\u2026",
+    "fi.resume_title": "从断点继续",
+    "fi.resume_hint": "从上次自动保存的断点继续一个中断的运行",
+    "fi.resume_action": "恢复",
+    "fi.resume_running": "运行中",
+    "fi.resume_failed": "恢复失败",
+    "fi.resume_none": "没有找到可恢复的运行(需要存在自动保存的断点)。",
+    "fi.last_autosave": "上次自动保存",
+    "fi.autosave_iter": "第 {0} 次迭代",
+    "fi.resumed_n": "已恢复 {0} 次",
+    "fi.provisional": "临时结果(第 {0} 次迭代的自动保存)",
     "common.refresh": "刷新",
     "common.cancel": "取消",
     "common.ok": "确定",
@@ -512,7 +546,7 @@ function loadPipeline() {
 
 const FindImage = {
   pipeline: PIPELINE_DEFAULT, files: [], selected: new Set(),
-  es: null, _termInfo: null, settingsOpen: false,
+  es: null, _termInfo: null, settingsOpen: false, _autosaveBusy: false,
   init() {
     this.pipeline = loadPipeline();
     this.savePipeline();          // persist any migrated / normalised value
@@ -520,6 +554,7 @@ const FindImage = {
     this.renderPipeline();
     $("#fi-refresh").onclick = () => this.refresh();
     $("#fi-run").onclick = () => this.run();
+    $("#fi-resume").onclick = () => this.openResumeList();
     this.refresh();
   },
   savePipeline() {
@@ -696,7 +731,13 @@ const FindImage = {
     const state = $("#term-state"); state.textContent = t("fi.state_running"); state.className = "term-state running";
     if (this.es) this.es.close();
     const es = new EventSource(`/api/run/${jobId}/stream`); this.es = es;
-    es.onmessage = (ev) => { term.textContent += ev.data + "\n"; term.scrollTop = term.scrollHeight; };
+    es.onmessage = (ev) => {
+      term.textContent += ev.data + "\n"; term.scrollTop = term.scrollHeight;
+      // the worker announces every finished autosave: pick up the provisional
+      // figures / status mid-run (one status fetch per line, never overlapping)
+      if (ev.data.indexOf("[autosave]") >= 0 && ev.data.indexOf("written") >= 0)
+        this._onAutosave(jobId);
+    };
     es.addEventListener("end", async () => {
       es.close();
       const st = await api(`/api/run/${jobId}/status`).catch(() => ({}));
@@ -708,9 +749,122 @@ const FindImage = {
           Number(st.mcmc.acceptance).toFixed(2), st.mcmc.n_samples);
         state.textContent = txt; state.className = "term-state done";
         this.showResults(jobId, st);
-      } else { state.textContent = st.state || "ended"; state.className = "term-state error"; }
+      } else {
+        state.textContent = this._stateLabel(st.state); state.className = "term-state error";
+        // an interrupted / failed run that autosaved can be continued
+        if (st.state === "interrupted" || st.state === "error") {
+          if (st.autosave) this.showResults(jobId, st);
+          this._offerResume(jobId, st);
+        }
+      }
     });
     es.onerror = () => { state.textContent = t("fi.stream_error"); state.className = "term-state error"; es.close(); };
+  },
+  // ---- autosave / resume (V0.8.2) ----
+  _stateLabel(state) {
+    const K = { done: "fi.state_done", running: "fi.state_running",
+                starting: "fi.state_running", interrupted: "fi.state_interrupted",
+                error: "fi.state_error" };
+    return K[state] ? t(K[state]) : (state || t("fi.state_ended"));
+  },
+  _lossTxt(v) {
+    return (v != null && isFinite(v)) ? `${t("fi.loss")} ${Number(v).toFixed(2)}` : null;
+  },
+  // one line of "last autosave · iteration N · loss X · <time>"
+  _autosaveTxt(a) {
+    if (!a) return "";
+    const bits = [];
+    if (a.iteration != null) bits.push(fmt(t("fi.autosave_iter"), a.iteration));
+    const ls = this._lossTxt(a.loss); if (ls) bits.push(ls);
+    if (a.saved_at) bits.push(a.saved_at);
+    return t("fi.last_autosave") + " · " + bits.join(" · ");
+  },
+  async _onAutosave(jobId) {
+    if (this._autosaveBusy) return;              // never queue up status fetches
+    this._autosaveBusy = true;
+    try {
+      const st = await api(`/api/run/${jobId}/status`);
+      if (!this._termInfo || this._termInfo.jobId !== jobId) return;
+      this.showResults(jobId, st);
+      const a = st.autosave; const state = $("#term-state");
+      if (a && state) {
+        const ls = (a.loss != null && isFinite(a.loss)) ? Number(a.loss).toFixed(2) : null;
+        state.textContent = ls != null ? fmt(t("fi.state_autosaved"), a.iteration, ls)
+                                       : fmt(t("fi.state_autosaved_nl"), a.iteration);
+        state.className = "term-state running";
+      }
+    } catch (e) { /* a transient status read: the next autosave line retries */ }
+    finally { this._autosaveBusy = false; }
+  },
+  // append a "⟲ Resume" button to #term-state when this run can be continued
+  async _offerResume(jobId, st) {
+    let ok = !!(st && st.autosave);
+    if (!ok) {
+      try {
+        const r = await api("/api/runs/resumable");
+        ok = (r.runs || []).some((x) => x.id === jobId && !x.running);
+      } catch (e) { ok = false; }
+    }
+    if (!ok) return;
+    if (!this._termInfo || this._termInfo.jobId !== jobId) return;
+    const state = $("#term-state"); if (!state || $("#term-resume")) return;
+    const b = document.createElement("button");
+    b.id = "term-resume"; b.className = "resume-inline";
+    b.textContent = t("fi.resume"); b.title = t("fi.resume_hint");
+    b.onclick = () => this.doResume(jobId);
+    state.appendChild(b);
+  },
+  async doResume(jobId) {
+    const { status, json } = await apiJSONFull(`/api/run/${jobId}/resume`, {});
+    if (status >= 200 && status < 300 && json.ok) {
+      this.startStream(json.job_id, json.terminal);
+      return true;
+    }
+    const errs = (json.errors && json.errors.length) ? json.errors
+                                                     : [json.error || String(status)];
+    await modal({ title: t("fi.resume_failed"),
+      bodyHTML: `<div class="errlist">${errs.map((e) => "✗ " + esc(e)).join("<br>")}</div>`,
+      actions: [{ label: t("common.ok"), value: 1, cls: "primary" }] });
+    return false;
+  },
+  _resumeRow(r) {
+    const meta = [r.backend, r.mode, r.optimizer].filter(Boolean).map(esc).join(" · ");
+    const files = (r.files || []).map((f) => esc(String(f).split("/").pop())).join(", ");
+    const sub = this._autosaveTxt(r.autosave);
+    const extra = r.resume_count ? " · " + fmt(t("fi.resumed_n"), r.resume_count) : "";
+    const act = r.running
+      ? `<span class="resume-running">${t("fi.resume_running")}</span>`
+      : `<button class="resume-go" data-id="${esc(r.id)}">${t("fi.resume_action")}</button>`;
+    return `<div class="resume-row"><div class="resume-info">` +
+      `<div class="resume-id">${esc(r.id)}` +
+      `<span class="resume-state ${r.running ? "run" : ""}">${esc(this._stateLabel(r.state))}</span></div>` +
+      `<div class="resume-meta">${meta}${files ? " · " + files : ""}${extra}</div>` +
+      (sub ? `<div class="resume-sub">${esc(sub)}</div>` : "") +
+      `</div><div class="resume-act">${act}</div></div>`;
+  },
+  async openResumeList() {
+    let runs = [];
+    try { runs = (await api("/api/runs/resumable")).runs || []; }
+    catch (e) {
+      return modal({ title: t("fi.resume_failed"),
+        bodyHTML: `<div class="errlist">${esc(e.message)}</div>`,
+        actions: [{ label: t("common.ok"), value: 1, cls: "primary" }] });
+    }
+    if (!runs.length) {
+      return modal({ title: t("fi.resume_title"),
+        bodyHTML: `<div class="resume-empty">${t("fi.resume_none")}</div>`,
+        actions: [{ label: t("common.ok"), value: 1, cls: "primary" }] });
+    }
+    const p = modal({ title: t("fi.resume_title"),
+      bodyHTML: `<div class="resume-list">${runs.map((r) => this._resumeRow(r)).join("")}</div>`,
+      actions: [{ label: t("common.cancel"), value: null }] });
+    // per-row action: close the dialog (via its cancel button), then resume
+    $$("#modal-body .resume-go").forEach((b) => b.onclick = () => {
+      const id = b.dataset.id, cancel = $("#modal-actions button");
+      if (cancel) cancel.click();
+      this.doResume(id);
+    });
+    return p;
   },
   showResults(jobId, st) {
     const area = $("#result-area"); area.innerHTML = "";
@@ -722,8 +876,22 @@ const FindImage = {
       st.fine_tuning.stages.forEach((s) => {
         if (s.triptych && s.dir) figs.push([s.dir, `${s.dir}/${s.triptych}`]);
       });
+      // a stage still running shows its last autosave (written into its own dir)
+      const fa = st.fine_tuning.autosave;
+      if (fa && fa.dir && !fa.complete &&
+          !st.fine_tuning.stages.some((s) => s.dir === fa.dir))
+        figs.push([`${fa.dir} · ${fmt(t("fi.provisional"), fa.iteration)}`, `${fa.dir}/result.png`]);
     }
     if (!figs.length) { area.classList.add("hidden"); return; }
+    // provisional deliverables: written by an autosave while the run continues
+    const a = st.autosave, mstep = st.mcmc ? st.mcmc.provisional_step : null;
+    if ((a && !a.complete) || mstep != null) {
+      const it = (a && a.iteration != null) ? a.iteration : mstep;
+      const badge = document.createElement("div");
+      badge.className = "result-provisional";
+      badge.textContent = fmt(t("fi.provisional"), it);
+      area.appendChild(badge);
+    }
     figs.forEach(([label, fname]) => {
       const fig = document.createElement("figure"); fig.className = "result-fig";
       fig.innerHTML = `<figcaption>${label}</figcaption>` +

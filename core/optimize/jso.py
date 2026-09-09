@@ -33,6 +33,8 @@ from typing import Callable, Optional
 import numpy as np
 
 from ..format.config import GladeConfig
+from .checkpoint import (Checkpointer, light_history, objective_state,
+                         restore_objective, restore_rng, rng_state)
 from .evaluator import PopulationEvaluator
 
 IterCallback = Optional[Callable[[int, np.ndarray, float, np.ndarray], None]]
@@ -49,6 +51,17 @@ class JSOConfig:
     pbest_max: float = 0.25
     workers: int = 1
     vectorized: bool = False
+
+    def budget_for(self, D: int) -> int:
+        """Total evaluation budget for a ``D``-dimensional search."""
+        return self.maxevals if self.maxevals > 0 else 10000 * D
+
+    def np_init_for(self, D: int) -> int:
+        """The initial population size (CEC 2017 formula unless overridden)."""
+        np_init = (self.np_init if self.np_init > 0
+                   else int(round(25.0 * math.log(D) * math.sqrt(D))) if D > 1
+                   else 25)
+        return max(np_init, self.np_min, 4)
 
     @classmethod
     def from_cfg(cls, cfg: GladeConfig) -> "JSOConfig":
@@ -83,17 +96,22 @@ def _lehmer(values: np.ndarray, weights: np.ndarray) -> float:
 
 def run_jso(objective, bounds, cfg: JSOConfig,
             on_iteration: IterCallback = None,
-            record_population: bool = True) -> JSOResult:
-    """jSO over ``bounds`` (search space; mass dims already log10)."""
+            record_population: bool = True,
+            checkpoint: Optional[Checkpointer] = None) -> JSOResult:
+    """jSO over ``bounds`` (search space; mass dims already log10).
+
+    ``checkpoint`` (V0.8.2) autosaves the population, its losses, the
+    archive, the F/CR success-history memories, the evaluation counter and
+    the RNG every ``checkpoint.every`` initial-population generations
+    (``every * NP_init`` evaluations) and resumes from an existing file
+    bit-identically. A completed checkpoint returns its result at once.
+    """
     lb = np.array([b[0] for b in bounds], dtype=float)
     ub = np.array([b[1] for b in bounds], dtype=float)
     D = len(bounds)
     rng = np.random.default_rng(cfg.seed)
-    max_nfes = cfg.maxevals if cfg.maxevals > 0 else 10000 * D
-    np_init = (cfg.np_init if cfg.np_init > 0
-               else int(round(25.0 * math.log(D) * math.sqrt(D))) if D > 1
-               else 25)
-    np_init = max(np_init, cfg.np_min, 4)
+    max_nfes = cfg.budget_for(D)
+    np_init = cfg.np_init_for(D)
     H = max(int(cfg.h), 1)
 
     NP = np_init
@@ -107,10 +125,78 @@ def run_jso(objective, bounds, cfg: JSOConfig,
     archive = np.empty((0, D))
     arc_size = int(round(cfg.arc_rate * NP))
 
+    # --- checkpoint: cadence + resume ------------------------------------
+    resumed = None
+    if checkpoint is not None:
+        checkpoint.algorithm = checkpoint.algorithm or "JSO"
+        every = checkpoint.resolve_every(None, max(1, max_nfes // np_init))
+        resumed = checkpoint.load()
+        if resumed is None:
+            print(f"  [autosave] jSO state every {every} initial-population "
+                  f"generation(s) = {every * np_init:,} evaluations -> "
+                  f"{checkpoint.path}" if every else
+                  f"  [autosave] periodic saves off; final jSO state -> "
+                  f"{checkpoint.path}", flush=True)
+
     with PopulationEvaluator(objective, vectorized=cfg.vectorized,
                              workers=cfg.workers) as evalf:
-        F_pop = evalf(X)
-        nfes = NP
+        def _state() -> dict:
+            return {"X": X.copy(), "F_pop": np.asarray(F_pop, dtype=float).copy(),
+                    "NP": int(NP), "archive": archive.copy(),
+                    "arc_size": int(arc_size), "M_F": M_F.copy(),
+                    "M_CR": M_CR.copy(), "k_pos": int(k_pos), "nfes": int(nfes),
+                    "it": int(it), "rng": rng_state(rng),
+                    "objective": objective_state(objective)}
+
+        def _save(complete=False):
+            k = int(np.argmin(F_pop))
+            checkpoint.save(algorithm="JSO", iteration=it, n_evals=evalf.n_evals,
+                            best_x=X[k], best_f=float(F_pop[k]), state=_state(),
+                            history=light_history(history), complete=complete)
+
+        if resumed is not None:
+            st = resumed["state"]
+            X = np.asarray(st["X"], dtype=float).copy()
+            if X.shape[1] != D:
+                raise ValueError(
+                    f"checkpoint {checkpoint.path} holds {X.shape[1]}-dim "
+                    f"candidates but this run has {D} dimensions. Move the "
+                    f"file aside to start over.")
+            F_pop = np.asarray(st["F_pop"], dtype=float).copy()
+            NP = int(st["NP"])
+            archive = np.asarray(st["archive"], dtype=float).copy()
+            arc_size = int(st["arc_size"])
+            M_F = np.asarray(st["M_F"], dtype=float).copy()
+            M_CR = np.asarray(st["M_CR"], dtype=float).copy()
+            k_pos = int(st["k_pos"])
+            nfes = int(st["nfes"])
+            it = int(st["it"])
+            restore_rng(rng, st["rng"])
+            restore_objective(objective, st.get("objective"))
+            evalf.n_evals = int(resumed["n_evals"])
+            history = list(resumed.get("history") or [])
+            if resumed.get("complete") and nfes >= max_nfes:
+                print(f"  [resume] {checkpoint.path}: jSO already finished at "
+                      f"generation {it} (loss {float(resumed['best_f']):.6g}); "
+                      f"nothing to optimize", flush=True)
+                return JSOResult(x=np.asarray(resumed["best_x"], dtype=float),
+                                 fun=float(resumed["best_f"]), nit=it,
+                                 converged=True, history=history,
+                                 n_evals=int(resumed["n_evals"]))
+            if resumed.get("complete"):
+                print(f"  [resume] {checkpoint.path}: jSO finished its previous "
+                      f"budget at {nfes} evaluations (best "
+                      f"{float(np.min(F_pop)):.6g}); continuing under the new "
+                      f"budget of {max_nfes:,} (the population has already "
+                      f"shrunk to NP {NP})", flush=True)
+            else:
+                print(f"  [resume] {checkpoint.path}: continuing jSO from "
+                      f"generation {it} (NP {NP}, best "
+                      f"{float(np.min(F_pop)):.6g}, {nfes} evaluations so far)",
+                      flush=True)
+        else:
+            F_pop = evalf(X)
+            nfes = NP
 
         def emit(pop, fvals):
             nonlocal it
@@ -125,7 +211,8 @@ def run_jso(objective, bounds, cfg: JSOConfig,
                 on_iteration(it, pop.copy(), best,
                              np.asarray(fvals, dtype=float).copy())
 
-        emit(X, F_pop)
+        if resumed is None:
+            emit(X, F_pop)
 
         while nfes < max_nfes:
             order = np.argsort(F_pop, kind="stable")
@@ -245,8 +332,13 @@ def run_jso(objective, bounds, cfg: JSOConfig,
                     archive = archive[sel]
 
             emit(X, F_pop)
+            if checkpoint is not None and checkpoint.due(it, evalf.n_evals,
+                                                         np_init):
+                _save()
 
         total = evalf.n_evals
+        if checkpoint is not None:
+            _save(complete=True)
 
     k = int(np.argmin(F_pop))
     return JSOResult(x=X[k].copy(), fun=float(F_pop[k]), nit=it,

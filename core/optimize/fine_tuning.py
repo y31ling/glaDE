@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import copy
 import math
+import os
 import re
 from dataclasses import dataclass, field
 from typing import Callable, Optional
@@ -58,6 +59,7 @@ import numpy as np
 from ..format import schema
 from ..format.config import GladeConfig
 from ..format.values import Bounds, CodeBlock, Fixed, SharedBounds
+from .checkpoint import Checkpointer
 from .de import DEResult, IterCallback
 from .runner import OptResult, normalize_algorithm, optimize
 
@@ -874,6 +876,17 @@ class FineTuningResult:
 # names into directories). Called right after each optimize() returns.
 StageHook = Optional[Callable[[str, Optional[int], OptResult], None]]
 
+# autosave_hook(stage, chain_or_None, Snapshot) -- the same stage naming,
+# called at every optimizer autosave of that stage (V0.8.2); Snapshot.result
+# is the stage's provisional OptResult.
+AutosaveHook = Optional[Callable[[str, Optional[int], object], None]]
+
+
+def stage_checkpoint_name(stage: str, chain: Optional[int]) -> str:
+    """The checkpoint file (basename) of one fine_tuning stage."""
+    sub = stage if chain is None else f"{stage}_chain{chain}"
+    return f"ft_{sub}.pkl"
+
 
 def _noop(*_a, **_k) -> None:
     return None
@@ -884,12 +897,25 @@ def run_fine_tuning(cfg: GladeConfig,
                     spec: Optional[FineTuningSpec] = None,
                     on_iteration: IterCallback = None,
                     stage_hook: StageHook = None,
-                    log: Callable[[str], None] = print) -> FineTuningResult:
+                    log: Callable[[str], None] = print,
+                    checkpoint_dir: Optional[str] = None,
+                    autosave_hook: AutosaveHook = None,
+                    resume: bool = True) -> FineTuningResult:
     """Run the 3-round fine_tuning pipeline and return the winning chain.
 
     *cfg* must be a merged+validated point-source config for which
     :func:`resolve_fine_tuning` returns an active spec (passed via *spec*,
     or re-resolved here). The caller's *cfg* is never mutated.
+
+    ``checkpoint_dir`` (V0.8.2) gives every stage its own optimizer
+    checkpoint (:func:`stage_checkpoint_name`) with the .dat's
+    ``Iteration_autosave`` cadence; round 1's file also carries the basin
+    archive its seeds are drawn from. Re-running into the same directory
+    resumes the pipeline exactly where it stopped: finished stages return
+    their stored result at once, the interrupted one continues from its
+    last autosave, and everything derived (seeds, boxes, pruning) is
+    recomputed deterministically. ``autosave_hook(stage, chain, snapshot)``
+    is called at each stage autosave; ``resume=False`` overwrites any files.
     """
     if spec is None:
         spec, errors, warns = resolve_fine_tuning(cfg)
@@ -897,6 +923,18 @@ def run_fine_tuning(cfg: GladeConfig,
             raise ValueError("fine_tuning is not active for this configuration: "
                              + "; ".join(errors + warns))
     hook = stage_hook or _noop
+
+    def _ckpt(stage: str, chain: Optional[int] = None,
+              extra=None) -> Optional[Checkpointer]:
+        if checkpoint_dir is None:
+            return None
+        ck = Checkpointer(os.path.join(checkpoint_dir,
+                                       stage_checkpoint_name(stage, chain)),
+                          extra=extra, resume=resume)
+        if autosave_hook is not None:
+            ck.on_save = (lambda snap, _s=stage, _c=chain:
+                          autosave_hook(_s, _c, snap))
+        return ck
 
     # ---- round 1: macro only, archive the basins --------------------------
     r1_cfg = build_round1_config(cfg, spec)
@@ -907,11 +945,26 @@ def run_fine_tuning(cfg: GladeConfig,
         if on_iteration is not None:
             on_iteration(it, pop, best, energies)
 
+    # the archive is fed by the per-generation callback, which a resumed run
+    # does not replay -- so it travels inside round 1's checkpoint
+    ck1 = _ckpt("round1", extra=lambda: {
+        "archive_xs": [np.asarray(x, dtype=float).copy() for x in archive.xs],
+        "archive_fs": list(archive.fs)})
+    if ck1 is not None and resume:
+        prior = ck1.peek()
+        stored = (prior or {}).get("extra") or {}
+        if stored.get("archive_fs"):
+            archive.xs = [np.asarray(x, dtype=float) for x in stored["archive_xs"]]
+            archive.fs = [float(f) for f in stored["archive_fs"]]
+            log(f"[fine_tuning] round 1 basin archive restored from "
+                f"{ck1.path} ({len(archive.fs)} candidates)")
+
     log(f"[fine_tuning] round 1/3: macro only "
         f"({spec.rounds[0].algorithm}, {_round_loss_desc(spec.rounds[0])}; "
         f"substructure removed)")
     r1 = optimize(r1_cfg, backend=backend, on_iteration=r1_cb,
-                  record_population=False, algorithm=spec.rounds[0].algorithm)
+                  record_population=False, algorithm=spec.rounds[0].algorithm,
+                  checkpoint=ck1)
     archive.add(r1.x, r1.loss)
     hook("round1", None, r1)
     log(f"[fine_tuning] round 1 best loss = {r1.loss:.6g}")
@@ -957,7 +1010,9 @@ def run_fine_tuning(cfg: GladeConfig,
                 res = optimize(c2s, backend=backend,
                                on_iteration=on_iteration,
                                record_population=False,
-                               algorithm=r2.algorithm)
+                               algorithm=r2.algorithm,
+                               checkpoint=_ckpt(f"round2_{slugs[s.index]}",
+                                                ch.chain))
                 ch.round2_solo.append(res)
                 hook(f"round2_{slugs[s.index]}", ch.chain, res)
                 log(f"[fine_tuning] round 2 chain {ch.chain} solo "
@@ -982,7 +1037,8 @@ def run_fine_tuning(cfg: GladeConfig,
             ch.round2 = optimize(c2, backend=backend,
                                  on_iteration=on_iteration,
                                  record_population=False,
-                                 algorithm=r2.algorithm)
+                                 algorithm=r2.algorithm,
+                                 checkpoint=_ckpt("round2", ch.chain))
             hook("round2", ch.chain, ch.round2)
             log(f"[fine_tuning] round 2 chain {ch.chain} loss = "
                 f"{ch.round2.loss:.6g}")
@@ -1028,7 +1084,8 @@ def run_fine_tuning(cfg: GladeConfig,
             f"{_round_loss_desc(spec.rounds[2])})")
         polished = optimize(c3, backend=backend, on_iteration=on_iteration,
                             record_population=False,
-                            algorithm=spec.rounds[2].algorithm)
+                            algorithm=spec.rounds[2].algorithm,
+                            checkpoint=_ckpt("round3", ch.chain))
         if math.isfinite(incumbent.loss) and incumbent.loss < polished.loss:
             log(f"[fine_tuning] round 3 chain {ch.chain} did not improve on "
                 f"its incumbent ({polished.loss:.6g} > {incumbent.loss:.6g}); "
