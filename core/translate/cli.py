@@ -1,6 +1,7 @@
 """Command-line interface for glafic <-> glade translation.
 
-    # glafic input -> glade .dat files (model + obs split into two files)
+    # glafic input -> glade .dat files (model + obs split into two files);
+    # the observation / prior files the input names are read from its folder
     python -m core.translate.cli to-glade SN_model.input -o out/
 
     # glade .dat files -> glafic input + obs file
@@ -24,17 +25,31 @@ def _write(path: str, text: str) -> None:
     print(f"  wrote {path}")
 
 
+def _read(path: str) -> str:
+    with open(path, "r", encoding="utf-8", errors="replace") as fh:
+        return fh.read()
+
+
 def _cmd_to_glade(args) -> int:
-    with open(args.input, "r", encoding="utf-8") as fh:
-        text = fh.read()
-    result = glafic_to_glade(text)
+    result = glafic_to_glade(
+        _read(args.input),
+        obs_text=_read(args.obs) if args.obs else None,
+        prior_text=_read(args.prior) if args.prior else None,
+        base_dir=os.path.dirname(os.path.abspath(args.input)),
+        free="lock" if args.lock else "box",
+        source=os.path.basename(args.input))
     base = os.path.splitext(os.path.basename(args.input))[0]
     outdir = args.out or "."
+    used = [os.path.basename(p) for p in (args.obs, args.prior) if p]
+    for name in used + result["files"]:
+        print(f"  read  {name}")
     _write(os.path.join(outdir, f"{base}_model.dat"), result["model"])
     if result["obs"]:
         _write(os.path.join(outdir, f"{base}_obs.dat"), result["obs"])
     else:
-        print("  (no observation block found in the glafic input)")
+        print("  (no observations: the input names no readobs_point file)")
+    for note in result["notes"]:
+        print(f"  note: {note}")
     return 0
 
 
@@ -72,6 +87,13 @@ def main(argv=None) -> int:
     g1 = sub.add_parser("to-glade", help="glafic input -> glade .dat")
     g1.add_argument("input")
     g1.add_argument("-o", "--out", default=".", help="output directory")
+    g1.add_argument("--obs", help="point-observation file (default: the one "
+                    "the input loads with readobs_point)")
+    g1.add_argument("--prior", help="prior file (default: the one the input "
+                    "loads with parprior)")
+    g1.add_argument("--lock", action="store_true",
+                    help="write glafic's free parameters as locked values "
+                         "instead of {lo, hi} search boxes")
     g1.set_defaults(func=_cmd_to_glade)
 
     g2 = sub.add_parser("to-glafic", help="glade .dat(s) -> glafic input")

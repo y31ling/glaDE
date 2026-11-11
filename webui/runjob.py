@@ -1610,8 +1610,19 @@ def _exec_glafic_stream(bin_path: str, input_path: str, run_dir: str) -> int:
         timeout = 3600.0
 
     proc = subprocess.Popen([bin_path, os.path.basename(input_path)], cwd=run_dir,
+                            stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             text=True, bufsize=1)
+    # An input file with no closing `quit` (legal: it is how glafic is used
+    # interactively) leaves glafic at its `glafic>` prompt. Nobody answers a
+    # job's prompt, and on a closed stdin glafic re-runs its stale buffer for
+    # ever, printing the prompt each time (17 MB of log per second, measured).
+    # Answer it once; a file that has its own `quit` never reads this.
+    try:
+        proc.stdin.write("quit\n")
+        proc.stdin.close()
+    except OSError:
+        pass
 
     def _pump():
         for line in proc.stdout:                   # streamed -> tee'd to job.log
@@ -1718,20 +1729,56 @@ def _extract_optresult_model_lines(opt_path: str) -> list:
     return [ln.strip() for ln in lines[start:] if ln.strip().startswith(kinds)]
 
 
-def _splice_glafic_model(template: str, model_lines: list) -> str:
+def _extract_optresult_cosmology(opt_path: str) -> dict:
+    """``{omega, lambda, weos, hubble}`` of the final amoeba block: the last
+    ``omega = ...  lambda = ...  weos = ...  hubble = ...`` header of a glafic
+    ``<prefix>_optresult.dat`` (glafic prints four decimals)."""
+    import re
+    if not os.path.isfile(opt_path):
+        return {}
+    try:
+        with open(opt_path, encoding="utf-8", errors="replace") as fh:
+            heads = [ln for ln in fh if ln.lstrip().startswith("omega =")]
+    except OSError:
+        return {}
+    if not heads:
+        return {}
+    return {k: float(v) for k, v in re.findall(
+        r"(omega|lambda|weos|hubble)\s*=\s*([-+0-9.eE]+)", heads[-1])}
+
+
+def _splice_glafic_model(template: str, model_lines: list,
+                         cosmology: "dict | None" = None) -> str:
     """Replace the template's ``lens`` / ``point`` / ``extend`` / ``psf`` command
-    lines with the amoeba-optimized ones (matched by command word, in order)."""
+    lines with the amoeba-optimized ones (matched by command word, in order),
+    and -- from *cosmology* -- the cosmological parameters the template lets
+    glafic vary (``hvary 1`` -> ``hubble``, and so on; the others keep the
+    template's full-precision value)."""
     by_kind: dict = {}
     for ln in model_lines:
         by_kind.setdefault(ln.split()[0], []).append(ln)
     used = {k: 0 for k in by_kind}
+    varied = set()
+    for line in template.splitlines():
+        toks = line.split("#")[0].split()
+        if len(toks) >= 2 and toks[0] in ("ovary", "lvary", "wvary", "hvary"):
+            key = {"o": "omega", "l": "lambda", "w": "weos", "h": "hubble"}[toks[0][0]]
+            try:
+                (varied.add if int(float(toks[1])) else varied.discard)(key)
+            except ValueError:
+                pass
     out = []
+    started = False
     for line in template.splitlines():
         toks = line.split("#")[0].split()
         kind = toks[0] if toks else ""
+        started = started or kind == "startup"
         if kind in by_kind and used[kind] < len(by_kind[kind]):
             out.append(by_kind[kind][used[kind]])
             used[kind] += 1
+        elif (not started and cosmology and kind in varied
+              and kind in cosmology):
+            out.append(f"{kind:<10}{cosmology[kind]}")
         else:
             out.append(line)
     return "\n".join(out)
@@ -1756,7 +1803,9 @@ def _amoeba_glade_output(args, run_dir: str, prefix: str, template_path: str) ->
         model_lines = _extract_optresult_model_lines(
             os.path.join(run_dir, f"{prefix}_optresult.dat"))
         if template and model_lines:
-            glafic_text = _splice_glafic_model(template, model_lines)
+            glafic_text = _splice_glafic_model(
+                template, model_lines, _extract_optresult_cosmology(
+                    os.path.join(run_dir, f"{prefix}_optresult.dat")))
             note = ("# Built from glafic's amoeba best fit "
                     "(<prefix>_optresult.dat spliced into the run's glafic input).")
         elif template:
@@ -1769,7 +1818,11 @@ def _amoeba_glade_output(args, run_dir: str, prefix: str, template_path: str) ->
             print("  [warn] glade_output: no glafic input template to convert; "
                   "skipped.", flush=True)
             return
-        out = glafic_to_glade(glafic_text)
+        # free="lock": the fitted values, not search boxes around them. The
+        # observation / prior files of the run are in run_dir, so the file
+        # also carries the observations and glafic's chi2 as its Loss block.
+        out = glafic_to_glade(glafic_text, base_dir=run_dir, free="lock",
+                              source=os.path.basename(template_path))
         model = (out.get("model") or "").strip()
         if not model:
             print("  [warn] glade_output: glafic->glade conversion produced no "

@@ -165,6 +165,7 @@ const I18N = {
     "ed.confirm_close": "<b>{0}</b> has unsaved changes.",
     "ed.imported": "Imported",
     "ed.wrote": "Wrote:",
+    "ed.import_notes": "Not carried over, or different in GLADE:",
     "ed.exported": "Exported to glafic",
     "ed.export_note_opt": "Found <b>{lo, hi}</b> parameters → added a glafic <code>optimize</code> command + setopt matrix, plus <code>readobs_point</code>/<code>parprior</code> files.",
     "ed.export_note_plain": "No <b>{lo, hi}</b> parameters → findimg-only model.",
@@ -333,6 +334,7 @@ const I18N = {
     "ed.confirm_close": "<b>{0}</b> 有未保存的更改。",
     "ed.imported": "已导入",
     "ed.wrote": "已写入:",
+    "ed.import_notes": "未能带过来、或在 GLADE 中含义不同的内容:",
     "ed.exported": "已导出到 glafic",
     "ed.export_note_opt": "检测到 <b>{lo, hi}</b> 参数 → 已添加 glafic <code>optimize</code> 命令 + setopt 矩阵,以及 <code>readobs_point</code>/<code>parprior</code> 文件。",
     "ed.export_note_plain": "没有 <b>{lo, hi}</b> 参数 → 仅 findimg 模型。",
@@ -1117,7 +1119,9 @@ const Editor = {
   },
   async importFile(path) {
     try { const r = await apiJSON("/api/files/import", { path }); await this.loadTree();
-      modal({ title: t("ed.imported"), bodyHTML: `${t("ed.wrote")}<br><div class="deflist">${r.written.join("<br>")}</div>`,
+      const notes = (r.notes || []).length
+        ? `<br>${t("ed.import_notes")}<br><div class="deflist">${r.notes.map(esc).join("<br>")}</div>` : "";
+      modal({ title: t("ed.imported"), bodyHTML: `${t("ed.wrote")}<br><div class="deflist">${r.written.join("<br>")}</div>${notes}`,
         actions: [{ label: t("common.ok"), value: 1, cls: "primary" }] }); }
     catch (e) { alert(fmt(t("ed.import_failed"), e.message)); }
   },

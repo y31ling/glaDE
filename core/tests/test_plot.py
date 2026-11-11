@@ -103,6 +103,47 @@ def test_plot_triptych_abs_mag_modes():
             assert res == out and _exists_nonempty(out)
 
 
+def test_plot_triptych_unused_errors_draw_no_bars():
+    # an error of 1e30 is "not a constraint" (a glafic sigma of 0, see
+    # core.translate.UNUSED_SIGMA): no bar, no 1-sigma line, no 1e30 axis
+    from core.plot.triptych import _draw_sigma_lines, _err_bars
+    assert list(_err_bars([0.1, 1.0e30, float("inf"), 2.0])) == [0.1, 0.0, 0.0, 2.0]
+
+    class _Ax:
+        def __init__(self):
+            self.drawn = []
+
+        def axhline(self, y, **_kw):
+            self.drawn.append(y)
+
+        def hlines(self, y, *_a, **_kw):
+            self.drawn.append(y)
+
+        def plot(self, *_a, **_kw):
+            pass
+
+    ax = _Ax()
+    _draw_sigma_lines(ax, np.arange(3), np.array([10.0, 1.0e30, 10.0]), 0.6, True)
+    assert ax.drawn == [10.0, 20.0, 10.0, 20.0]
+    ax = _Ax()
+    _draw_sigma_lines(ax, np.arange(2), np.array([1.0e30, 1.0e30]), 0.6, False)
+    assert ax.drawn == []
+    ax = _Ax()                                   # the ordinary case is unchanged
+    _draw_sigma_lines(ax, np.arange(2), np.array([5.0, 5.0]), 0.6, False)
+    assert ax.drawn == [5.0]
+    with tempfile.TemporaryDirectory() as d:
+        out = os.path.join(d, "t.png")
+        plot_triptych(
+            img_numbers=[1, 2, 3], delta_pos_mas=[0.5, 0.2, 0.9],
+            sigma_pos_mas=[10.0, 1.0e30, 10.0],
+            mu_obs=[0.0, 0.0, 0.0], mu_obs_err=[1.0e30] * 3,
+            mu_pred=[3.0, -2.0, 1.5], mu_at_obs_pred=[3.0, -2.0, 1.5],
+            obs_positions_arcsec=[[0.5, 0.1], [-0.4, 0.2], [0.0, -0.6]],
+            pred_positions_arcsec=[[0.5, 0.1], [-0.4, 0.2], [0.0, -0.6]],
+            crit_segments=[], output_file=out)
+        assert _exists_nonempty(out)
+
+
 def test_plot_triptych_compare_writes_png():
     n = 4
     obs = np.array([[-0.266, 0.0], [0.118, -0.221], [0.238, 0.227], [-0.126, 0.319]])

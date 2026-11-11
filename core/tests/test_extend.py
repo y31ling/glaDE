@@ -382,10 +382,14 @@ def test_import_python_to_glade_extend():
     types = [c.type for c in cfg.components]
     assert types.count("extsersic") == 2 and "sie" in types
     assert cfg.get("extended_file") == "host.fits"
-    # free glafic params became degenerate {v, v} bounds
+    # free glafic params became real search boxes around the glafic value
     sie = next(c for c in cfg.components if c.type == "sie")
-    assert isinstance(sie.params[0], Bounds) and sie.params[0].lo == sie.params[0].hi
+    assert isinstance(sie.params[0], Bounds)
+    assert sie.params[0].lo < 150.0 < sie.params[0].hi
     assert isinstance(sie.params[5], Fixed)   # rcore was fixed (opt flag 0)
+    # ... and the source position, glafic's inner parameter, stays centred on it
+    sx = cfg.source.get("source_x")
+    assert isinstance(sx, Bounds) and sx.lo < sx.hi and sx.lo + sx.hi == 0.0
 
 
 # --------------------------------------------------------------------------- #
@@ -522,6 +526,61 @@ source_y = {-0.3, 0.3}
         os.unlink(spec.point_file)
     assert res.samples.shape[1] == prob.ndim
     assert set(res.summary) == {"hubble", "sie1.sigma"}
+
+
+_MASK_CHILD = r"""
+import os, sys
+try:
+    import glafic
+except Exception as exc:
+    print("SKIP", exc)
+    raise SystemExit(0)
+samples = sys.argv[1]
+out = []
+for mask in (True, False):
+    glafic.init(0.3, 0.7, -1.0, 0.7, os.path.join(sys.argv[2], "m"), -40.0, -40.0,
+                40.0, 40.0, 0.2, 3.0, 5, verb=0)
+    glafic.startup_setnum(1, 1, 0)
+    glafic.set_lens(1, "nfwpot", 0.3, 1.2e15, 0.0, 0.0, 0.3, 0.0, 6.0, 0.0)
+    glafic.set_extend(1, "sersic", 1.5, 100.0, -1.0, 2.0, 0.2, 45.0, 0.5, 1.0)
+    glafic.model_init(verb=0)
+    obs = os.path.join(samples, "obs_extend.fits")
+    if mask:
+        glafic.readobs_extend(obs, os.path.join(samples, "mask_extend.fits"), verb=0)
+    else:
+        glafic.readobs_extend(obs, verb=0)
+    out.append(glafic.c2calc())
+    glafic.quit()
+print("C2", repr(out[0]), repr(out[1]))
+"""
+
+
+def test_readobs_extend_takes_a_mask():
+    # upstream glafic's python binding parsed the mask name into a char array
+    # (the "s" format stores a pointer), so any mask ended the process with
+    # "failed at open fits file" -- and with it every GLADE extend run that set
+    # extend_mask_file. Fixed in glafic2/python.c; a stale build fails here.
+    import subprocess
+    import tempfile
+    samples = os.path.join(_ROOT, "glafic2", "samples")
+    if not (os.path.isfile(os.path.join(samples, "obs_extend.fits"))
+            and os.path.isfile(os.path.join(samples, "mask_extend.fits"))):
+        print("    (skipped: glafic sample FITS files not present)")
+        return
+    env = dict(os.environ)
+    env["PYTHONPATH"] = (os.path.join(_ROOT, "glafic2", "python") + os.pathsep
+                         + env.get("PYTHONPATH", ""))
+    with tempfile.TemporaryDirectory() as d:
+        proc = subprocess.run([sys.executable, "-c", _MASK_CHILD, samples, d],
+                              env=env, capture_output=True, text=True, timeout=300)
+    if "SKIP" in proc.stdout:
+        print("    (skipped: glafic bindings unavailable)")
+        return
+    assert proc.returncode == 0 and "C2" in proc.stdout, (
+        "glafic.readobs_extend(file, mask) ended the process -- rebuild the "
+        "bundled glafic (bash update.sh): " + proc.stderr[-300:])
+    with_mask, without = (float(t) for t in proc.stdout.split("C2")[1].split())
+    assert 0.0 < with_mask < without        # masked pixels leave the chi2
 
 
 def _run_all() -> int:

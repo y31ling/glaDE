@@ -126,23 +126,33 @@ def files_delete():
 # --------------------------------------------------------------------------- #
 @app.route("/api/files/import", methods=["POST"])
 def files_import():
-    """Translate a glafic input file into glade .dat file(s) in InputFiles/."""
+    """Translate a glafic input file into glade .dat file(s) in InputFiles/.
+
+    The observation / prior files the input loads (``readobs_point`` /
+    ``parprior``) are read from its own folder. ``notes`` lists what the
+    translation could not carry over.
+    """
     from core.translate import glafic_to_glade
     data = request.get_json(force=True)
     try:
         text = store.read(data["path"])
     except (OSError, ValueError) as exc:
         return jsonify({"error": str(exc)}), 400
-    out = glafic_to_glade(text)
-    base = os.path.splitext(os.path.basename(data["path"]))[0]
     folder = os.path.dirname(data["path"])
+    try:
+        out = glafic_to_glade(text, base_dir=os.path.join(INPUT_DIR, folder),
+                              source=os.path.basename(data["path"]))
+    except Exception as exc:  # noqa: BLE001 -- not a glafic file: a clean 400
+        return jsonify({"error": f"not a glafic input file ({exc})"}), 400
+    base = os.path.splitext(os.path.basename(data["path"]))[0]
     written = []
     for kind in ("model", "obs"):
         if out.get(kind):
             rel = os.path.join(folder, f"{base}_{kind}.dat") if folder else f"{base}_{kind}.dat"
             store.write(rel, out[kind])
             written.append(rel.replace(os.sep, "/"))
-    return jsonify({"ok": True, "written": written})
+    return jsonify({"ok": True, "written": written,
+                    "notes": out.get("notes", [])})
 
 
 @app.route("/api/files/import_clave", methods=["POST"])
@@ -156,7 +166,7 @@ def files_import_clave():
     """
     from core.format.config import apply_defaults, merge
     from core.format.parser import parse_text
-    from core.translate import glafic_to_glade, looks_like_glafic_input
+    from core.translate import looks_like_glafic_input, parse_glafic_input
     from core.translate.convert import _glade_to_model
     data = request.get_json(force=True)
     try:
@@ -165,16 +175,16 @@ def files_import_clave():
         return jsonify({"error": str(exc)}), 400
     try:
         if looks_like_glafic_input(text):
-            out = glafic_to_glade(text)
-            texts = [v for v in (out.get("model"), out.get("obs")) if v]
+            # the glafic model as written: a scene needs its values, not the
+            # search boxes a translation to glade would put around them
+            model = parse_glafic_input(text)
         else:
-            texts = [text]
-        cfg, issues = merge([parse_text(t, path=data["path"]) for t in texts])
-        errors = [i.message for i in issues if i.is_error]
-        if errors:
-            return jsonify({"error": "; ".join(errors[:3])}), 400
-        apply_defaults(cfg)
-        model = _glade_to_model(cfg)
+            cfg, issues = merge([parse_text(text, path=data["path"])])
+            errors = [i.message for i in issues if i.is_error]
+            if errors:
+                return jsonify({"error": "; ".join(errors[:3])}), 400
+            apply_defaults(cfg)
+            model = _glade_to_model(cfg)
     except Exception as exc:  # parse/translate failures -> clean 400
         return jsonify({"error": str(exc)}), 400
     if not model.lenses:

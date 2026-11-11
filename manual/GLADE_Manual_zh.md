@@ -1,6 +1,6 @@
 # GLADE 用户手册
 
-**版本 V0.8.2 · 面向 Linux/WSL2 本地安装 · 2026-09**
+**版本 V0.8.3 · 面向 Linux/WSL2 本地安装 · 2026-11**
 
 GLADE（*Gravitational Lensing Analysis and Differential Evolution*，引力透镜分析
 与差分进化）是一个强引力透镜建模工作台。它以本地修改版的 **glafic 2**（Masamune
@@ -13,7 +13,7 @@ Oguri 著）作为 CPU 参考引擎，配备 GPU 透镜引擎 **Rhongomyniad**�
 的地方解释，并汇总在术语表（附录 A）中。
 
 > **适用范围说明。** 本手册描述的是 WSL2（Windows 的 Linux 子系统）下的本地
-> V0.8.2 代码树。仓库中个别文档滞后于代码时，以本手册为准。
+> V0.8.3 代码树。仓库中个别文档滞后于代码时，以本手册为准。
 
 ---
 
@@ -504,12 +504,15 @@ FindImage 的结果区 / 结果 API 提供。
 
 ### 5.3.5 导入 / 导出 / 导入到 Clave
 
-- **`Import glafic → glade…`（导入）**（右键一个 glafic `.input` 文件）：转换
-  成同目录下的 `<名>_model.dat`（有约束时另加 `<名>_obs.dat`），同名文件静默
-  覆盖。glafic 优化矩阵里标记为自由的参数会变成**退化区间 `{v, v}`——拟合前必
-  须手工拉宽**（零宽度的区间搜不了任何东西）。导入的观测数据一律写
-  `obs_x_flip = False`、`center_offset_* = 0`；若你的数据用天球约定，记得改回
-  （§6.5）。
+- **`Import glafic → glade…`（导入）**（右键一个 glafic `.input` 文件）：把它
+  ——连同它加载的观测文件和先验文件（`readobs_point` / `parprior`，从同一目录
+  读取）——转换成同目录下的 `<名>_model.dat`（有约束时另加 `<名>_obs.dat`），
+  同名文件静默覆盖。**转换结果可以直接运行**：glafic 优化矩阵里标记为自由的参
+  数变成真正的 `{lo, hi}` 搜索范围，glafic 的 χ² 变成一个 `Loss` 块，带不过来
+  的内容会在对话框里逐条列出（规则见 §9.5）。导入的观测数据沿用 glafic 自己的
+  坐标系：`obs_x_flip = False`、`center_offset_* = 0`；只有当你的数据用天球约
+  定时才需要改（§6.5）。也可以不导入，直接在 FindImage 里选 `.input` 文件本身
+  （§9.5）。
 - **`Export glade → glafic…`（导出）**（右键 `.dat`）：询问输出名，写到
   `InputFiles/` **根目录**：总是生成 `<名>_model.input`；若选择包含 `{lo, hi}`
   参数，则导出为*可直接优化*的形式——`.input` 带上 `start_setopt` 矩阵和
@@ -1090,7 +1093,10 @@ Y = LOSS_COEF_A · χ²_pos + LOSS_COEF_B · χ²_mag + penalty
 的中心像早该被观测到"）。透镜中心逐候选取首个 lens 角色组件的真实 (x, y)
 （`Nl`/`Ns` 后缀优先，其次 schema 类别）；无场景的旁路退回配置层中点。
 `auto_check` 路径上，紧凑扰动体触发半径内的像豁免全局截断（那里的暗单根可能
-藏着亮的微像簇）。`center_image_ignore = False`
+藏着亮的微像簇）。V0.8.3 起，只有触发区内确实有*观测像*的扰动体才享受这项豁
+免；被豁免的根如果不是凑足观测像数所必需的，就直接丢弃、不再算作多余像——它
+是扰动体自己那个观测不到的次级像，而 V0.8.3 之前，扰动体只要挨着某个像就会因
+此被判死。`center_image_ignore = False`
 恢复 V0.7.3 之前的规则：恰好多一个像时无条件丢掉最暗的那个。截断之后仍有多余
 ⇒ 候选直接判死（损失 10¹⁵）。比观测*少*：默认同样判死，**除非**
 `missing_img_penalty > 0`——此时按它已有的像打分，再加
@@ -1098,6 +1104,19 @@ Y = LOSS_COEF_A · χ²_pos + LOSS_COEF_B · χ²_mag + penalty
 有梯度可爬向完整像数；当好候选总在早期被整批拒绝时推荐打开。（合适的量级在
 点源与延展源路径不同——换模式时需要重调。）微像审计的簇 Σ|μ| 不经过任何一道
 截断。
+
+**紧凑扰动体的次级像（V0.8.3，GPU 批量路径）。** 紧凑扰动体总会在自己中心几
+mas 之外投出一个被压暗的像——常常落在最细网格的一个格子里面，找像器看不见，优
+化器也就能把一个多余的像藏在那里（一个 10⁷ h⁻¹M☉ 的点质量在离自己 5.5 mas 处
+藏了一个 |μ| = 0.14 的像；一个拉长的 King 轮廓在 18 mas 外藏了一个 |μ| = 0.156
+的鞍点像，glafic 的 `maxlev 6` 找像器同样没找到）。现在 GPU 路径在做上面那些
+截断之前会主动去找这些根：每个点质量的 Chang–Refsdal 次级像用解析式直接算；
+每个紧凑扰动体周围半宽 10 θ_scale（限制在 10 – 60 mas）的方框里撒 17 × 17 个
+牛顿迭代起点，再用 fp64 精修并验根。这样找到的根和别的像一视同仁——走同样的截
+断，|μ| ≥ `ignore_global_mag` 就算数，像数过多的候选照样被拒。找像器本来就能
+分辨次级像的候选，得分与以前完全一样；搜索本身出任何异常都不影响网格根（只打
+一行 `[warn]`）。**因此带紧凑扰动体的拟合，损失值与 V0.8.2 不能直接比较，GPU
+与 CPU 路径之间也不能**（CPU 路径只有上一段说的两处选像改动，没有这一步搜索）。
 
 ### 7.2.1 自定义损失函数（`######` Loss 块，V0.8）
 
@@ -1297,7 +1316,8 @@ walker 都找不到，运行会中止，并明确提示你改用 `de+mcmc` 或�
 续跑：不重放历史、不重新播种 walker——emcee 的后端保存的就是当前系综和随机数
 状态，因此续出来的链与"一次跑完没被打断"的链相同；被抢占的机器最多丢一步。
 文件里带一个 `glade_fingerprint` 属性，是先验区间、损失配置、网格、宇宙学、
-观测数据、每一个固定模型值与每一维定义的哈希；指纹或 `(walkers, ndim)` 对不上
+观测数据、每一个固定模型值与每一维定义的哈希（`chunk_size` 只是 GPU 分批，
+V0.8.3 起不计入）；指纹或 `(walkers, ndim)` 对不上
 会**硬报错**（提示把旧文件挪
 走），而不是把两条不同的后验悄悄拼在一起。步数已经跑够则只重新出图和汇总。
 延展源 MCMC 不落盘。此功能需要 `h5py`。
@@ -1320,7 +1340,10 @@ walker 都找不到，运行会中止，并明确提示你改用 `de+mcmc` 或�
 `'laplace'` 用似然自身的曲率（有限差分 Hessian 给方向、剖面行走给宽度），或给
 一条已有链的 HDF5 路径、用其样本协方差。各向同性的球需要靠一次次 stretch 才能
 "长"进相关方向，这正是这里 burn-in 的主要开销——实测一个 26 维模型的 τ 从 338
-降到 55。
+降到 55。在 Python 里，`run_mcmc(..., init=数组)`（V0.8.3）可以跳过这一切，直
+接从你自备的系综出发，形状为 `(nwalkers, ndim)`、取搜索空间坐标——平顶的或其
+他非高斯的目标没有曲率可供自动方案测量，就该这样起步。walker 会被裁进先验盒；
+从断点续跑时忽略 `init`。
 
 **研究用接口（不对应 `.dat` 键）。** `core/mcmc/moves.py` 的 `LocalDEMove`
 （差分向量只取自 k 个最近邻 walker，带精确的 Hastings 修正）与
@@ -1759,7 +1782,7 @@ report = glade.verify_with_glafic(result.scene, obs, "out_dir", opt_loss=result.
 | `OptResult` | `.x`（最优向量，**搜索空间**——质量为 log₁₀）、`.loss`、`.fitted`（标签 → 物理值）、`.scene`、`.problem`、`.de`（历史）、`.mode`（`"point"`/`"extend"`）、`.checkpoint`（本次用到的 `Checkpointer`，含 `.resumed_iteration` 与 `.saves`；V0.8.2）、延展源另有 `.extend_components` |
 | `build_obs(cfg) → ObsData` | 观测数据换算到引擎单位（角秒，已做翻转/平移） |
 | `make_triptych(result, obs, output_file, …)` / `make_extend_figure(result, output_file, …)` | 第 8 章的图；`make_triptych` 在像数对不上时抛异常；两者都会在输出旁写少量 `best*` glafic 辅助文件 |
-| `run_mcmc(problem, obs, loss_cfg, backend="cpu", best_x=None, mcmc_cfg=None, checkpoint=None, autosave_every=None, on_autosave=None) → MCMCResult` | `best_x=None` ⇒ 纯 MCMC（均匀初始化）；`best_x=result.x` ⇒ de+mcmc。`autosave_every`（V0.8.2，§7.10）= 每隔多少步写一次临时汇总与图（`None` = 链长的四分之一，`0` = 关闭），`on_autosave(step, MCMCResult)` 接收每一次。`MCMCResult`：`.samples`、`.chain`、`.acceptance_fraction`、`.param_names`、`.summary`（p16/p50/p84（+`p50_linear`））。 |
+| `run_mcmc(problem, obs, loss_cfg, backend="cpu", best_x=None, mcmc_cfg=None, checkpoint=None, autosave_every=None, on_autosave=None, init=None) → MCMCResult` | `init`（V0.8.3，§7.5.5）= 自备的初始系综 `(nwalkers, ndim)`。`best_x=None` ⇒ 纯 MCMC（均匀初始化）；`best_x=result.x` ⇒ de+mcmc。`autosave_every`（V0.8.2，§7.10）= 每隔多少步写一次临时汇总与图（`None` = 链长的四分之一，`0` = 关闭），`on_autosave(step, MCMCResult)` 接收每一次。`MCMCResult`：`.samples`、`.chain`、`.acceptance_fraction`、`.param_names`、`.summary`（p16/p50/p84（+`p50_linear`））。 |
 | `plot_mcmc(mres, out_dir) → {"corner": 路径, "trace": 路径}` | 写两张图（某张失败则缺对应键） |
 | `verify_with_glafic(scene, obs, out_dir, opt_loss=…) → dict` / `verify_extend(result, out_dir)` / `reference_check(scene, obs)` | §7.8；从不抛异常——检查 `["ok"]` |
 | `set_loss(cfg, loss=None, *, preset=None, target="Loss")` / `get_loss(cfg)` / `clear_loss(cfg)` | 设置 / 读取 / 清除该配置的损失函数（§7.2.1）。`loss` 可以是表达式字符串、块源码，或一个普通 `def` 函数——形参名即内置变量，带默认值的形参当常数。只有**源码**会被搬运（因此能穿过 DE 与 emcee 的进程池），lambda 与 REPL 里定义的函数会被拒绝。`target="Loss_2"` 设的是 `fine_tuning` 第 2 轮。从 Python 设的块优先于文件里的块。 |
@@ -1767,6 +1790,8 @@ report = glade.verify_with_glafic(result.scene, obs, "out_dir", opt_loss=result.
 | `loss_variables(mode="point", n_img=4)` / `loss_header(...)` / `loss_presets(cfg=None)` | 内置变量清单（含中英说明）、只读速查表文本、当前可见的预设列表 |
 | `loss_text(loss, target="Loss")` / `insert_loss(dat_text, loss, target="Loss")` | 生成 `######` 块文本 / 把它插入（或替换）一整份 `.dat` 文本并返回新文本 |
 | `engine(name)` | §9.3 |
+| `glafic` / `glafic_command(command, *args)` / `glafic_run(input_file, cwd=None, interactive=False, capture=False, timeout=None)` / `glafic_bin()` | glafic 自己的接口，完整保留（§9.3.1）：`glafic` 模块本身、在进程内执行 glafic 程序的任意命令、用打包的可执行文件运行经典输入文件、该可执行文件的路径 |
+| `glafic_to_glade(text, obs_text=None, prior_text=None, base_dir=None, free="box")` / `glafic_file_to_glade(path)` / `glade_to_glafic(cfg)` | §9.5 的文件互译器：一次 glafic 拟合（输入 + 观测 + 先验文件）→ 可直接运行的 `.dat` 文本 `{"model", "obs", "notes", "files"}`；以及配置 → glafic 输入文件包。`load_config` 也直接接受 glafic 输入文件 |
 
 库使用者的注意点：`load_config(..., with_defaults=True)` 才会给你文档所述的
 默认值；底层 `DEConfig.from_cfg` 在缺 `DE_WORKERS` 时的回退值是 1（单进程），
@@ -1800,6 +1825,65 @@ eng.quit()
 坐标转换和 `c2calc`/`c2calc_each`。glafic 绑定的两个怪癖：`init` 的参数要按
 位置传（上游把第一个关键字拼错成了 `omgea`）；部分调用的越界错误会**直接杀死
 整个 Python 进程**而不是抛异常。
+
+### 9.3.1 glafic 自己的接口（`glade.glafic`、`glafic_command`、`glafic_run`）
+
+GLADE 完整地带着 glafic，而且全部能从 `import glade` 够到。
+
+**Python 模块。** `glade.glafic` *就是*打包的 `glafic` 模块——同一个对象，不是
+包装层（`glade.glafic is glafic`）——所以原本针对 glafic 写的脚本，把 `glafic.`
+换成 `glade.glafic.`、或者只改 import 那一行，就能原样运行：
+
+```python
+from glade import glafic            # 原来是：import glafic
+# 同样可以：import glade.glafic as glafic / from glade.glafic import init, set_lens
+```
+
+绑定的 55 个函数全部在（上游的 54 个加上 GLADE 的 `c2calc_each`），两个名字驱动
+的是同一个模型，C 扩展仍然只在首次使用时才载入。`glade.engine("cpu")` 返回的也是
+这个模块。
+
+**程序的命令。** glafic *程序*认识 81 条命令——在它的 `glafic>` 提示符下，或写在
+输入文件的 `start_command` 之后；其中 44 条在上游没有对应的 Python 函数。
+`glade.glafic_command` 可以在进程内执行任意一条，作用在模块当前持有的模型上：
+
+```python
+g = glade.glafic
+g.init_file("model.input")              # 或 init + set_lens + ... + model_init
+glade.glafic_command("writetd_point")   # 时间延迟面 -> <prefix>_td_point.fits
+glade.glafic_command("mock1", 1000, 2.0, -5, 5, -5, 5)   # 等同 "mock1 1000 2.0 -5 5 -5 5"
+glade.glafic_command("""
+    kapparad 2.0 0.0 0.0 0.1 5.0 20
+    critdens 0.5 2.0
+""")                                    # 一段命令：每行一条，# 开头是注释
+```
+
+参数就是 glafic 手册（`glafic2/manual/man_glafic.pdf`）里写的那些；输出也落在程序
+原本会放的地方：打印到终端，并写入工作目录下的 `<prefix>_*.dat` / `.fits`。这样
+做出的修改（`reset_lens`、`mv_lens`……）之后在 Python 函数里同样看得到。只有这里
+才有的命令：`calcmr`、`calcextend[_ori]`、`writetd_extend`、`writetd_point`、
+`findsrcimg`、`writelens_splane`、`point_flux`、`writeimageall[_ori]`、
+`mock1/2/3`、`mockline`、`mockext1/2/3`、`writenoise`、`addnoise`、`varyone`、
+`varytwo`、`varyzs_extend`、`varyzs_point`、`varycosmo`、`randomize`、
+`opt_explore`、`mcmc_sigma`、`mcmc` 及其六个 `mcmc_*` 后处理命令、
+`mv_lens/extend/point`、`printmodel`、`printopt`、`printlensplane`、
+`arcsec2mpc`、`mpc2arcsec`、`critdens`、`dismod`；另外 `kapparad` / `kappacum`
+写出整条径向轮廓，而 `kappa_ave` / `kappa_cum` 只返回单个半径的值。
+
+有三道 glafic 自己没有的防护：未知命令抛 `ValueError`（glafic 会悄悄跳过拼错的
+命令）；超过 249 字节的行同样抛 `ValueError`（否则会写穿 glafic 的缓冲区）；
+glafic 尚未初始化就发命令抛 `RuntimeError`（否则它会拿空的宇宙学参数去算，或者
+直接崩溃）。一段命令里只要有一行不合格，整段都不执行。§9.3 说的"杀进程"怪癖在
+这里照旧存在，而且耗时长的命令（`mcmc`、`opt_explore`）无法用 Ctrl-C 打断。
+
+**输入文件。** `glade.glafic_run("model.input")` 用打包的可执行文件运行一份经典
+输入文件，与在 shell 里敲 `glafic model.input` 完全一样；`cwd="models"` 相当于
+先 `cd models`。返回 `subprocess.CompletedProcess`——请检查 `.returncode`（glafic
+出错时退出码为 1）；`capture=True` 把输出收集起来而不是打印，`timeout=` 以秒计。
+输入文件末尾没有 `quit` 时会直接结束而不是停在提示符等输入，除非用
+`interactive=True` 把提示符交给你的终端。`glade.glafic_bin()` 给出该可执行文件的
+路径（没编译则为 `None`）；`source env.sh` 之后 shell 里直接敲 `glafic` 用的也是
+同一个二进制。
 
 ## 9.4 直接使用 Rhongomyniad
 
@@ -1839,11 +1923,40 @@ python -m core.translate.cli to-glafic \
   -o exported/run
 ```
 
-`to-glade` 写出 `<名>_model.dat`（+ `<名>_obs.dat`）。需要知道的转换规则：
-glafic 的优化标志变成**退化区间 `{v, v}`——必须手工拉宽**；观测位置从角秒换算
-到 mas；**硬编码写入 `obs_x_flip = False` 和零 `center_offset_*`**（若原始
-坐标是天球约定，要自己改回来）；延展源输入会生成延展源模式的 `.dat`，附上
-`W_*` 权重，文件路径只保留文件名（FITS 文件要自己放到 `.dat` 旁边）。
+一次 glafic 拟合最多分散在三个文件里，`to-glade` 三个都读：输入文件，加上它
+点名的观测文件（`readobs_point`）和先验文件（`parprior`）——在输入文件所在目
+录里找（`--obs` / `--prior` 可指向别处）。它写出 `<名>_model.dat`（+
+`<名>_obs.dat`），**结果不用改就能加载、运行**，不需要手工拉宽任何东西：
+
+| glafic 文件里 | GLADE 文件里 |
+|---|---|
+| `start_setopt` 里标记为自由的参数 | 一个 `{lo, hi}` 搜索范围——绝不会是零宽的 `{v, v}`。按优先级：先验文件里的 `range` 行；`gauss` 先验的均值 ± 5σ；以 glafic 取值为中心的默认窗口（见下）。每个范围都会裁到透镜模型接受的区间内，因为 glafic 遇到越界参数会*直接退出进程*。`--lock` 则改写成裸值（已拟合好的模型）。 |
+| `match … 1.0 0.0`（硬绑定） | 一个共享变量 `tie<n>_<参数>`，两个参数共用（§6.6）；绑到*固定*参数上的，就直接写成那个值 |
+| `gauss` 先验、软 `match`、`relrange` | `Loss` 块里的项，用模型参数变量书写（`sie1_x` 等；§7.2.1）。作用在锁定参数上的先验变成一个常数 |
+| χ² 本身 | 一个 `Loss` 块：`chi2_pos`，加上 glafic 按 `chi2_usemag` 使用的流量项（`0`：所有像共用一个自由归一化；`1`：星等加一个自由零点；`-1`：该列就是放大率 → `chi2_mag`），再加先验。`core/tests/test_translate.py` 拿它和 glafic 自己的 `c2calc` 逐项核对到 1e-9 |
+| `chi2_checknimg 1` / `0` | `center_image_ignore = True` + `ignore_center_mag = 0.0`（像数必须正好等于观测数）/ `center_image_ignore = False`（允许多一个像） |
+| 观测文件 | 四个 `obs_*_list` 数组，角秒 → mas，沿用 glafic 的坐标系（`obs_x_flip = False`、`center_offset_*` 为零——只有数据用天球约定时才需要改）。误差为 0 是 glafic 的“不使用该量”，写成 `1e30`：在任何损失里权重都是零，结果图里也不画误差棒 |
+| `extend` 行 / `readobs_extend` | 延展源模式的配置。FITS、掩膜、观测、先验文件都**按文件名**传下去（只保留文件名——把它们放到 `.dat` 旁边），因为延展源模式的损失就是 glafic 自己的 `c2calc`，文件由它自己读 |
+
+默认窗口只在先验文件没说的地方才用：位置 ± 0.25 R（源位置 ± 0.5 R），R 是最大
+像间距的一半；角度 ± 90°；椭率 0 – 0.8；质量、剪切、会聚上下各 10 倍；速度弥
+散、爱因斯坦半径上下各 2 倍；半径、浓度、指数上下各 3 倍；红移 ± 20%。组件下方
+的注释块列出每个范围、glafic 的起始值、以及范围的来源。
+
+GLADE 表达不了的东西**一律报出来，绝不悄悄丢掉**——命令行打印 `note:` 行，导
+入对话框里列出，写在输出文件的开头，直接加载 glafic 文件时则作为警告：时间延
+迟（点源路径不拟合它；保留为 `obs_td_list` / `obs_td_err_list`，`hvary` 保持锁
+定）；多于一个点源（只转换第一个有观测的）；`mapprior`；比例不为 1 的绑定、或
+绑到源上的绑定；`chi2_splane 1`；会改变模型含义的设置（`nfw_users`、
+`hodensity` 等）；延展源模式下的 PSF；会改动模型的命令（`reset_*`、`mv_*`）。
+
+**glafic 输入文件也可以不转换、直接使用。** `glade.load_config(["model.input"])`、
+`webui/runjob.py --files model.input …` 以及 FindImage 的各个按钮，凡是要
+`.dat` 的地方都接受它——单独用，或者和存放（比如）DE 设置的 `.dat` 一起选。
+GLADE 按内容识别它，在内存里按上面的规则转换，日志里先出一条 `glafic_input` 警
+告，后面跟着各条说明。（在 Glafic 轨道上，原生输入文件仍然原封不动地交给 glafic
+二进制去跑。）在 Python 里，转换器本身是
+`core.translate.glafic_file_to_glade(path)` → `{"model", "obs", "notes", "files"}`。
 
 `to-glafic` 写出 `<前缀>_model.input`；只要有可优化参数，还会写
 `<前缀>_obs.dat` + `<前缀>_prior.dat` 并接好 `optimize` 命令——在该目录下用
@@ -1982,7 +2095,11 @@ GPU 交叉验证用过的标准流程：改成 `1.0e-8`，`make python`，跑
 - *`[blocked] the GPU backend needs PyTorch … importing torch failed`* → 在
   venv 里装 CUDA 版 PyTorch（§3.3），或改用 CPU/MCMC 按钮。
 - *`[blocked] no optimizable {lo,hi} parameters.`* → `.dat` 里所有参数都被锁定
-  了（glafic 导入之后很常见——导入产生的是 `{v, v}` 退化区间，要手工拉宽）。
+  了：至少把一个参数写成 `{lo, hi}`。（glafic 导入会给每个被 glafic 标记为自由
+  的参数一个范围；没有 `start_setopt` 标志的输入文件则一个也没有。）
+- *`… = {v, v} has zero width; this is not a lock`* → `{v, v}` 既不是锁定也不
+  是范围：要锁定就写裸值 `v`，要搜索就写真正的 `{lo, hi}`。V0.8.2 及更早版本
+  从 glafic 转换出来的文件里有这种写法——重新转换一次（§9.5），或者手工拉宽。
 - *没有终端窗口弹出* → 找不到可用的终端模拟器；任务照样在后台运行并流向浏览
   器。要窗口就 `sudo apt install gnome-terminal`（WSLg）。脱离模式下请保持
   `MCMC_WORKERS = 1`（§7.7）。
@@ -2104,6 +2221,7 @@ GPU 交叉验证用过的标准流程：改成 `1.0e-8`，`make python`，跑
 | 0.8.0 "Crave" | **自定义损失函数**——`###### Loss` 块、预设注册表、设置 › 损失函数页、`glade.set_loss` 系列、`fine_tuning` 5 元组；**MCMC 断点续跑**（`mcmc_chain.h5`）、`MCMC_MOVES`、`MCMC_INIT_COV`、自动初始球、tau/ESS 诊断 |
 | 0.8.1 | GPU 显存不足自动恢复与 `chunk_size` 键；`CMAES_STOP_AT_LOSS`；编辑器模板翻新 |
 | 0.8.2 | **优化器自动保存 + 精确续跑**——`Iteration_autosave`、`autosave/checkpoint.pkl`、临时的 `best_params.txt`/`result.png`/`glade_output`、命令行自动续跑与 `--fresh`、WebUI 的 ⟲ Resume 按钮与选择器、`fine_tuning` 逐阶段断点、MCMC 临时汇总（§7.10） |
+| 0.8.3 | **兼容 glafic**——`glade.glafic` 就是 glafic 模块本身，`glafic_command` / `glafic_run` 覆盖它的全部命令和输入文件（§9.3.1）；一次 glafic 拟合（输入 + 观测 + 先验文件）转换成不用改就能跑的配置，glafic 输入文件也可以直接选用或加载（§9.5）；紧凑扰动体的次级像会被主动搜出并计数（§7.2）；`{v, v}` 区间不再被接受；`run_mcmc(init=)`；修复打包的 glafic 中 `readobs_extend` 的掩膜参数 |
 
 完整更新日志：`Update.txt`（中文）和 `update_en.txt`（英文）。
 

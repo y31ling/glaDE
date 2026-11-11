@@ -1,3 +1,20 @@
+V0.8.3
+
+- 兼容 glafic：glade.glafic 就是 glafic 模块本身，旧脚本只需把 import glafic 换成
+  from glade import glafic；glafic_command / glafic_run 可执行 glafic 的任意命令和
+  输入文件。
+- glafic 的输入文件可以直接用：连同它的观测文件、先验文件一起转换成不用改就能跑的
+  .dat（自由参数自带搜索范围，损失就是 glafic 的 χ²），也可以不转换、直接在
+  FindImage 里选 .input；带不过来的内容会逐条列出。
+- 带紧凑子结构（点质量、King、NFW 等）的 GPU 拟合会主动搜出子结构自己造成的暗像：
+  够亮的算作真实的像，够暗的不再被误判成多余的像。
+- 修复：打包的 glafic 的 Python 接口读不了延展源掩膜；Glafic 轨道遇到没有 quit 的
+  输入文件会卡住。
+- 注意：{v, v} 这种零宽范围现在直接报错（它既不是锁定也不是范围），旧版从 glafic
+  转换出的文件请重新转换一次；带紧凑子结构的 GPU 拟合，损失值与 V0.8.2 不能直接
+  比较；更新请用 bash update.sh，它会重编 glafic。
+
+
 V0.8.2
 
 - 优化器现在会自动保存：每隔若干次迭代写一次断点，并刷新一份临时的最优参数、

@@ -43,6 +43,24 @@ Only the *source* of such a function travels (never the object), so a Python
 cost function survives the DE worker pool and the MCMC pool unchanged, and a
 config exported with ``write_glade_output`` carries it as a fenced block.
 
+glafic itself comes along. ``glade.glafic`` is the bundled ``glafic`` module —
+the same object, so a script written against glafic runs unchanged with
+``glafic.`` replaced by ``glade.glafic.`` (or ``from glade import glafic``) —
+and the commands of the glafic program that have no Python function are one
+call away::
+
+    g = glade.glafic
+    g.init(0.3, 0.7, -1.0, 0.7, "out", -5.0, -5.0, 5.0, 5.0, 0.2, 0.2, 5, verb=0)
+    g.startup_setnum(1, 0, 1)
+    g.set_lens(1, "sie", 0.5, 300.0, 0.0, 0.0, 0.3, 30.0, 0.0, 0.0)
+    g.set_point(1, 2.0, 0.1, 0.05)
+    g.model_init(verb=0)
+    images = g.point_solve(2.0, 0.1, 0.05)
+
+    glade.glafic_command("writetd_point")   # any command of the glafic> prompt,
+    glade.glafic_command("mock1", 1000, 2.0, -5, 5, -5, 5)    # on this model
+    glade.glafic_run("model.input")         # a classic input file, by the binary
+
 Importing this package bootstraps ``sys.path`` for the whole GLADE tree (repo
 root, glafic's python bindings, Rhongomyniad), so ``import core`` /
 ``import glafic`` / ``import rhongomyniad`` all work afterwards too.
@@ -60,8 +78,9 @@ from __future__ import annotations
 import os
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-__version__ = "0.8.2"
+__version__ = "0.8.3"
 
 # ── path bootstrap: make core / glafic / rhongomyniad importable ────────────
 _ROOT = Path(__file__).resolve().parents[1]
@@ -71,6 +90,57 @@ for _p in (str(_ROOT),
     if _p not in sys.path:
         sys.path.insert(0, _p)
 os.environ.setdefault("GLADE_ROOT", str(_ROOT))
+
+
+# ── legacy glafic interface: ``glade.glafic`` IS the glafic module ──────────
+class _GlaficAlias:
+    """Import hook that makes ``glade.glafic`` the bundled ``glafic`` module.
+
+    Not a copy and not a wrapper: ``glade.glafic is glafic``, the same module
+    object, so both names drive the same C-level model and a script written
+    against glafic runs unchanged with ``glafic`` replaced by ``glade.glafic``.
+    Every spelling works (``glade.glafic.init(...)``, ``from glade import
+    glafic``, ``import glade.glafic as glafic``, ``from glade.glafic import
+    set_lens``) and the C extension still loads only on first use.
+
+    There is deliberately no ``glade/glafic.py`` file: one would shadow the
+    real top-level ``glafic`` whenever this directory itself is on ``sys.path``.
+    """
+
+    _alias = __name__ + ".glafic"
+
+    @classmethod
+    def find_spec(cls, fullname, path=None, target=None):
+        if fullname == cls._alias or fullname.startswith(cls._alias + "."):
+            from importlib.machinery import ModuleSpec
+            return ModuleSpec(fullname, cls)
+        return None
+
+    @staticmethod
+    def create_module(spec):
+        return None                      # a placeholder; exec_module swaps it
+
+    @staticmethod
+    def exec_module(module):
+        import importlib
+        alias = module.__name__                       # glade.glafic[.sub]
+        real = alias[len(__name__) + 1:]              # glafic[.sub]
+        try:
+            # the import system returns whatever sits in sys.modules afterwards
+            sys.modules[alias] = importlib.import_module(real)
+        except ImportError as exc:
+            raise ImportError(
+                f"{alias} is the bundled glafic Python module, which could not "
+                f"be imported ({type(exc).__name__}: {exc}). Build it with the "
+                f"bootstrap script (bootstrap_linux.sh / bootstrap_macos.sh) or "
+                f"`bash update.sh` in {_ROOT}.", name=real) from exc
+
+
+sys.meta_path[:] = [_f for _f in sys.meta_path           # reload-safe: one hook
+                    if getattr(_f, "_alias", None) != _GlaficAlias._alias]
+sys.meta_path.insert(0, _GlaficAlias)
+if TYPE_CHECKING:        # editors only; at run time the hook above answers
+    import glafic as glafic  # noqa: F401
 
 # ── eager exports (light: no engines, no plotting) ──────────────────────────
 from core.format import (  # noqa: E402
@@ -115,6 +185,14 @@ _LAZY = {
     "verify_with_glafic": ("core.verify", "verify_with_glafic"),
     "verify_extend":      ("core.verify", "verify_extend"),
     "reference_check":    ("core.verify", "reference_check"),
+    # the rest of glafic: its prompt commands and its executable
+    "glafic_command":     ("core.glafic_cli", "glafic_command"),
+    "glafic_run":         ("core.glafic_cli", "glafic_run"),
+    "glafic_bin":         ("core.verify", "find_glafic_bin"),
+    # glafic files <-> glade .dat text (load_config also takes a glafic input)
+    "glafic_to_glade":      ("core.translate", "glafic_to_glade"),
+    "glafic_file_to_glade": ("core.translate", "glafic_file_to_glade"),
+    "glade_to_glafic":      ("core.translate", "glade_to_glafic"),
 }
 
 __all__ = [
@@ -127,11 +205,13 @@ __all__ = [
     # cost function
     "set_loss", "get_loss", "clear_loss", "check_loss", "loss_presets",
     "loss_variables", "loss_header", "loss_text", "insert_loss", "LossEvalError",
-    # lazy: report / mcmc / verify
+    # lazy: report / mcmc / verify / glafic commands
     *_LAZY.keys(),
     # low-level engine access
     "engine",
 ]
+# ``glafic`` (the legacy module, see _GlaficAlias) is left out of __all__ so
+# that ``from glade import *`` keeps working where glafic is not built.
 
 
 def __getattr__(name):  # PEP 562
@@ -141,6 +221,12 @@ def __getattr__(name):  # PEP 562
         value = getattr(importlib.import_module(module_name), attr)
         globals()[name] = value          # cache for subsequent lookups
         return value
+    if name == "glafic":                 # the legacy module itself
+        import importlib
+        try:                             # the import binds glade.glafic too
+            return importlib.import_module(_GlaficAlias._alias)
+        except ImportError as exc:       # not built: hasattr() stays truthful
+            raise AttributeError(str(exc)) from exc
     if name == "core":
         import core
         return core
@@ -151,7 +237,7 @@ def __getattr__(name):  # PEP 562
 
 
 def __dir__():
-    return sorted(set(globals()) | set(__all__))
+    return sorted(set(globals()) | set(__all__) | {"glafic"})
 
 
 def loss_presets(cfg=None, mode: str = None) -> list:

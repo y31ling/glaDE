@@ -1,3 +1,23 @@
+V0.8.3
+
+- glafic compatible: glade.glafic is the glafic module itself, so an existing
+  script only needs "from glade import glafic" instead of "import glafic";
+  glafic_command / glafic_run run any glafic command or input file.
+- A glafic input file can be used as it is: together with its observation and
+  prior files it converts into a .dat that runs unchanged (free parameters come
+  with search boxes, the loss is glafic's chi2), or select the .input itself in
+  FindImage without converting. Whatever cannot be carried over is listed.
+- GPU fits with compact sub-structures (point mass, King, NFW, ...) now search
+  for the faint image each sub-structure casts by itself: a bright enough one
+  counts as a real image, a faint one is no longer mistaken for an extra image.
+- Fixed: the bundled glafic's Python interface could not read an
+  extended-source mask; the Glafic rail hung on an input file with no "quit".
+- Note: a zero-width box {v, v} is now an error (it is neither a lock nor a
+  range), so files converted from glafic by an older version need converting
+  again; losses of GPU fits with compact sub-structures are not comparable with
+  V0.8.2; update with "bash update.sh", which rebuilds glafic.
+
+
 V0.8.2
 
 - The optimizer now autosaves: every N iterations it writes a checkpoint and

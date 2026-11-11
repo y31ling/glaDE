@@ -488,6 +488,23 @@ def test_mass_nonpositive_bounds_blocks():
     assert any(i.code == "mass_nonpositive" for i in issues)
 
 
+def test_zero_width_bounds_blocks():
+    # {v, v} is searched as a 1-unit-wide box by the optimizers, not locked
+    text = _GOOD.replace("source_x = {-0.1, 0.1}", "source_x = {0.1, 0.1}")
+    cfg, issues = lint_text(text, backend="cpu", with_defaults=True)
+    assert any(i.code == "zero_width_bounds" for i in issues)
+    text = _GOOD + "'p2': (3, 'point', lens_z, {1e5, 1e5}, 0.1, 0.1)\n"
+    cfg, issues = lint_text(text, backend="cpu", with_defaults=True)
+    codes = [i for i in issues if i.code == "zero_width_bounds"]
+    assert len(codes) == 1 and "'p2'" in codes[0].message
+    text = _GOOD + "mv = {0.1, 0.1}\n'p2': (3, 'point', lens_z, {1e5, 1e7}, mv, 0.1)\n"
+    cfg, issues = lint_text(text, backend="cpu", with_defaults=True)
+    assert any(i.code == "zero_width_bounds" and "'mv'" in i.message for i in issues)
+    # a real box is untouched
+    cfg, issues = lint_text(_GOOD, backend="cpu", with_defaults=True)
+    assert not any(i.code == "zero_width_bounds" for i in issues)
+
+
 def test_too_few_params_blocks():
     text = _GOOD + "'p2': (3, 'point', lens_z, {1e5, 1e7})\n"
     cfg, issues = lint_text(text, backend="cpu", with_defaults=True)

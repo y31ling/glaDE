@@ -510,14 +510,17 @@ PyObject* python_readobs_extend(PyObject* self, PyObject* args, PyObject* kwds)
   static char* argnames[] = {"fname", "mask", "verb", NULL};
   int verb = 0;
   char *fname;
-  char fname_mask[INPUT_MAXCHAR];
+  /* glade local fix: the "s" format stores a POINTER to the string. Upstream
+     handed it a char array here, which received the pointer's bytes instead
+     of the file name, so a mask could never be read from python ("failed at
+     open fits file", ending the process). "N" = no mask, as before. */
+  char *fname_mask = NULL;
+  char nomask[] = "N";
 
-  sprintf(fname_mask, "N");
-  
   if(!PyArg_ParseTupleAndKeywords(args, kwds, "s|si", argnames, &fname, &fname_mask, &verb))
     return NULL;
 
-  glafic_readobs_extend(fname, fname_mask, verb);
+  glafic_readobs_extend(fname, (fname_mask != NULL) ? fname_mask : nomask, verb);
 
   return Py_BuildValue("");
 }

@@ -90,6 +90,45 @@ def _resolve_loss(cfg: GladeConfig, paths: Sequence[str],
     cfg.applied_defaults.append("Loss")
 
 
+def _parse_any(path: str) -> tuple[ParsedFile, list[Issue]]:
+    """:func:`parse_file`, with a native glafic input file translated first.
+
+    A glafic ``.input`` (recognised by its content, not its name) is turned
+    into ``.dat`` text in memory by :func:`core.translate.glafic_to_glade` --
+    together with the observation / prior files it loads, read from its own
+    directory -- so every entry point that takes ``.dat`` files takes glafic
+    files too. What the translation could not carry over comes back as
+    warnings.
+    """
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+    except OSError:
+        return parse_file(path), []           # raises the usual error
+    from ..translate import combined_text, glafic_to_glade, looks_like_glafic_input
+    if not looks_like_glafic_input(text):
+        return parse_file(path), []
+    name = os.path.basename(path)
+    try:
+        docs = glafic_to_glade(text, base_dir=os.path.dirname(os.path.abspath(path)),
+                               source=name)
+    except ValueError as exc:
+        from .diagnostics import GladeSyntaxError
+        raise GladeSyntaxError(f"glafic input file: {exc}",
+                               source_file=name) from None
+    with_files = f" (with {', '.join(docs['files'])})" if docs["files"] else ""
+    notes = [Issue(
+        WARNING, "glafic_input",
+        f"a glafic input file{with_files}, translated to glade on the fly: its "
+        f"free parameters get search boxes (glafic `range` priors where given, "
+        f"default windows otherwise) and the loss is glafic's chi2. `python -m "
+        f"core.translate.cli to-glade {name}` writes the translation out for "
+        f"editing", source_file=name)]
+    notes += [Issue(WARNING, "glafic_input_note", note, source_file=name)
+              for note in docs["notes"]]
+    return parse_text(combined_text(docs), path=name), notes
+
+
 def load_config(
     paths: Sequence[str],
     backend: Optional[str] = None,
@@ -99,6 +138,9 @@ def load_config(
 
     Returns ``(config, issues)``. Syntax errors are converted to error issues so
     a UI can surface every problem at once rather than aborting on the first.
+
+    A native glafic input file may stand in for a ``.dat``: it is translated
+    in memory (see :func:`_parse_any`), with a ``glafic_input`` warning.
 
     A ``UnitSetting = '<profile>'`` key selects a unit profile
     (``<profile>.units.json`` next to the .dat / under InputFiles/); authored
@@ -111,7 +153,9 @@ def load_config(
     issues: list[Issue] = []
     for path in paths:
         try:
-            parsed.append(parse_file(path))
+            pf, notes = _parse_any(path)
+            parsed.append(pf)
+            issues.extend(notes)
         except GladeSyntaxError as exc:
             issues.append(exc.as_issue())
     units, unit_issues = _resolve_units(parsed, paths)

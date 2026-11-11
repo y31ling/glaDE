@@ -7,10 +7,10 @@ wraps a modified `glafic2` CPU engine, a backend-agnostic optimizer (`core/`)
 and the `Rhongomyniad` GPU lens engine behind a browser UI, a CLI and a Python
 library.
 
-> **Current release: V0.8.2.** Every optimizer (DE, BIPOP-CMA-ES, jSO) and the
-> MCMC now autosave: the run's state and its provisional results are written
-> every `Iteration_autosave` iterations, and an interrupted run resumes from
-> that point — from the WebUI or the CLI — exactly where it left off.
+> **Current release: V0.8.3.** GLADE now speaks glafic: `glade.glafic` is the
+> glafic module itself, and a glafic input file — with its observation and
+> prior files — converts into a GLADE config that runs unchanged, or can simply
+> be selected in place of one.
 
 Changelogs: [中文](Update.txt) / [English](update_en.txt).
 User manual: [English](manual/GLADE_Manual_en.md) / [中文](manual/GLADE_Manual_zh.md).
@@ -38,6 +38,8 @@ User manual: [English](manual/GLADE_Manual_en.md) / [中文](manual/GLADE_Manual
 - **Browser workbench** — FindImage runs with live terminal streaming, a Monaco
   editor with templates, and the Clave interactive lens calculator.
 - **Library use** — `import glade` from any script.
+- **glafic compatible** — existing glafic scripts and input files run as they
+  are, or convert to GLADE in one step.
 
 ## Quick Start
 
@@ -93,6 +95,11 @@ Importing `glade` sets up the paths for the whole tree, so `import core`,
 `import glafic` and `import rhongomyniad` work afterwards; heavy modules load
 lazily.
 
+glafic's own interface is kept whole: `glade.glafic` is the `glafic` module
+itself, so an existing glafic script only needs `from glade import glafic`;
+`glade.glafic_command(...)` runs any command of the glafic program and
+`glade.glafic_run("model.input")` a classic input file.
+
 ## `.dat` Configuration
 
 ```python
@@ -115,8 +122,9 @@ python -m core.translate.cli to-glade some_model.input -o InputFiles/imported
 python -m core.translate.cli to-glafic InputFiles/*.dat -o exported/run
 ```
 
-Imported optimization flags become `{value, value}` bounds to widen by hand; an
-exported `.input` is optimize-ready.
+`to-glade` reads the input together with the observation and prior files it
+names, and its output runs as it is. A glafic `.input` can also be selected, or
+passed to `glade.load_config`, directly. An exported `.input` is optimize-ready.
 
 ## Project Structure
 
@@ -154,6 +162,7 @@ working PyTorch/CUDA setup.
 
 | version | comments |
 |:---|:---|
+| 0.8.3 | glafic compatibility (`glade.glafic`, direct use and one-step conversion of glafic input files), secondary images of compact sub-structures found on the GPU, zero-width `{v, v}` boxes refused. |
 | 0.8.2 | Optimizer autosave and exact resume (`Iteration_autosave`, `--fresh`, the WebUI Resume button), provisional results written mid-run. |
 | 0.8.1 | GPU out-of-memory recovery and the `chunk_size` key, `CMAES_STOP_AT_LOSS`, and an overhauled Editor template panel. |
 | 0.8.0-Crave | Fully customisable loss functions (`###### Loss` blocks and WebUI presets), resumable MCMC with faster high-dimensional mixing, per-round losses for `fine_tuning`. |

@@ -1,6 +1,6 @@
 # GLADE User Manual
 
-**Version V0.8.2 · for the local Linux/WSL2 installation · 2026-09**
+**Version V0.8.3 · for the local Linux/WSL2 installation · 2026-11**
 
 GLADE (*Gravitational Lensing Analysis and Differential Evolution*) is a workbench for
 strong-gravitational-lens modelling. It wraps a modified build of Masamune Oguri's
@@ -15,7 +15,7 @@ gravitational lensing is; every more specialised term (MCMC, corner plot, critic
 curve, χ², parity, …) is explained where it first matters and in the Glossary
 (Appendix A).
 
-> **Scope note.** This manual documents the local V0.8.2 tree running under WSL2
+> **Scope note.** This manual documents the local V0.8.3 tree running under WSL2
 > (Windows Subsystem for Linux). Where an in-repo document lags behind the code,
 > this manual wins.
 
@@ -562,12 +562,16 @@ carry an extra "verify order vs glafic docs" comment.
 
 ### 5.3.5 Import / Export / Import to Clave
 
-- **`Import glafic → glade…`** (right-click a glafic `.input` file): converts it into
-  `<name>_model.dat` (+ `<name>_obs.dat` if it has constraints) in the same folder,
-  overwriting silently. Parameters that glafic's optimize-matrix marked free arrive
-  as **degenerate bounds `{v, v}`** — widen them by hand before fitting (a zero-width
-  range searches nothing). Imported observations get `obs_x_flip = False` and zero
-  `center_offset_*`; fix these if your data used the sky convention (§6.5).
+- **`Import glafic → glade…`** (right-click a glafic `.input` file): converts it —
+  together with the observation and prior files it loads (`readobs_point` /
+  `parprior`, read from the same folder) — into `<name>_model.dat` (+
+  `<name>_obs.dat` if it has constraints) in the same folder, overwriting silently.
+  **The result runs as it is**: parameters that glafic's optimize-matrix marked free
+  arrive as real `{lo, hi}` search boxes, glafic's χ² arrives as a `Loss` block, and
+  the dialog lists whatever could not be carried over (the rules are in §9.5).
+  Imported observations are in glafic's own frame: `obs_x_flip = False` and zero
+  `center_offset_*`; change these only if your data used the sky convention (§6.5).
+  You can also skip the import and select the `.input` itself in FindImage (§9.5).
 - **`Export glade → glafic…`** (right-click a `.dat` file): prompts for an output
   name and writes into the `InputFiles/` **root**: always `<base>_model.input`; if
   the selection contains `{lo, hi}` parameters, the export is *optimize-ready* — the
@@ -1208,7 +1212,12 @@ actual (x, y) of the first `lens`-role component (`Nl`/`Ns` suffix first, else
 the schema category), followed per candidate on every scoring path; scene-less
 side paths fall back to the config-level midpoint. Images inside a compact
 perturber's trigger zone are exempt from the global cut on `auto_check` paths
-(a faint single root there can hide a bright micro-image cluster).
+(a faint single root there can hide a bright micro-image cluster). Since V0.8.3
+the exemption holds only where that zone contains an *observed* image, and an
+exempted root that is not needed to reach the observed count is dropped instead
+of being counted as an extra image: it is the perturber's own unobservable
+secondary image, and before V0.8.3 a perturber that merely sat near an image was
+rejected for it.
 `center_image_ignore = False` restores
 the pre-V0.7.3 rule: at exactly one image more than observed, the faintest is
 dropped unconditionally. After the cuts, any excess ⇒ the candidate is rejected
@@ -1219,6 +1228,24 @@ DE a slope to climb toward full multiplicity instead of a cliff, and is
 recommended when good candidates keep getting rejected early. (Its useful
 magnitude differs between the point and extended paths — retune when switching.)
 The micro-image audit's cluster Σ|μ| is never touched by either cut.
+
+**Secondary images of compact perturbers (V0.8.3, batched GPU path).** A compact
+perturber always casts a demagnified image of its own a few mas from its centre —
+often inside a single cell of the finest grid, where the image finder is blind and
+an optimizer can therefore park an extra image unseen (a 10⁷ h⁻¹M☉ point mass hid
+a |μ| = 0.14 image 5.5 mas from itself; an elongated King profile hid a
+|μ| = 0.156 saddle 18 mas away, from glafic's `maxlev 6` finder too). Before the
+cuts above the GPU path now looks for these roots explicitly: the Chang–Refsdal
+secondary of every point mass in closed form, and for every compact perturber a
+17 × 17 grid of Newton starts in a box of half-width 10 θ_scale (clamped to
+10 – 60 mas), polished and verified in fp64. A root found this way is an image like
+any other — it passes through the same cuts, so at |μ| ≥ `ignore_global_mag` it
+counts and an over-imaged candidate is rejected. Candidates whose secondaries the
+finder did resolve score exactly as before; any failure of the search leaves the
+grid roots untouched (one `[warn]` line). **Losses of fits with compact
+perturbers are therefore not directly comparable with V0.8.2, nor between the GPU
+and CPU paths** (the CPU path has the two selection changes of the previous
+paragraph, not the search).
 
 ### 7.2.1 Custom cost functions (`######` Loss blocks, V0.8)
 
@@ -1450,7 +1477,8 @@ re-seeded — emcee's backend stores the current ensemble and RNG state, so the
 continued chain is the chain an uninterrupted run would have produced, and a
 preempted machine loses at most one step. The file carries a `glade_fingerprint`
 attribute hashing the prior bounds, loss config, grid, cosmology, the
-observations, every fixed model value and every dimension; a fingerprint or
+observations, every fixed model value and every dimension (`chunk_size`, which is
+pure GPU batching, is left out since V0.8.3); a fingerprint or
 `(walkers, ndim)` mismatch is a **hard error** (move the
 old file aside) instead of two different posteriors quietly spliced together. If the
 target step count is already reached, the run only re-plots and re-summarises.
@@ -1481,7 +1509,12 @@ likelihood's own curvature (finite-difference Hessian for the directions, a prof
 walk for the widths), or give the path of an existing HDF5 chain to use its sample
 covariance. An isotropic ball has to inflate into every correlated direction one
 stretch at a time, which is what dominates burn-in here — fixing the initialisation
-alone took τ from 338 to 55 on a 26-dimensional model.
+alone took τ from 338 to 55 on a 26-dimensional model. From Python,
+`run_mcmc(..., init=array)` (V0.8.3) skips all of this and starts from an ensemble
+you built yourself, shape `(nwalkers, ndim)` in search space — the way to start on
+a flat-topped or otherwise non-Gaussian target, which has no curvature for the
+automatic schemes to measure. Walkers are clipped into the box; `init` is ignored
+when a checkpoint is resumed.
 
 **Research-only APIs (no `.dat` key).** `core/mcmc/moves.py`'s `LocalDEMove` (a DE
 move whose difference vector comes from the k nearest complementary walkers, with
@@ -1996,7 +2029,7 @@ Function reference (the essentials):
 | `OptResult` | `.x` (best vector, **search space** — masses log₁₀), `.loss`, `.fitted` (label → physical), `.scene`, `.problem`, `.de` (history), `.mode` (`"point"`/`"extend"`), `.checkpoint` (the `Checkpointer` used, with `.resumed_iteration` and `.saves`; V0.8.2), extend: `.extend_components` |
 | `build_obs(cfg) → ObsData` | observations converted to engine units (arcsec, flip/offset applied) |
 | `make_triptych(result, obs, output_file, …)` / `make_extend_figure(result, output_file, …)` | figures of Chapter 8; `make_triptych` raises if the image count can't be matched; both write small `best*` glafic helper files next to the output |
-| `run_mcmc(problem, obs, loss_cfg, backend="cpu", best_x=None, mcmc_cfg=None, checkpoint=None, autosave_every=None, on_autosave=None) → MCMCResult` | `best_x=None` ⇒ MCMC-only (uniform init); `best_x=result.x` ⇒ de+mcmc. `autosave_every` (V0.8.2, §7.10) = steps between provisional summaries/figures (`None` = a quarter of the chain, `0` = off); `on_autosave(step, MCMCResult)` receives each of them. `MCMCResult`: `.samples`, `.chain`, `.acceptance_fraction`, `.param_names`, `.summary` (p16/p50/p84 (+`p50_linear`)). |
+| `run_mcmc(problem, obs, loss_cfg, backend="cpu", best_x=None, mcmc_cfg=None, checkpoint=None, autosave_every=None, on_autosave=None, init=None) → MCMCResult` | `best_x=None` ⇒ MCMC-only (uniform init); `best_x=result.x` ⇒ de+mcmc; `init` (V0.8.3, §7.5.5) = your own initial ensemble `(nwalkers, ndim)`. `autosave_every` (V0.8.2, §7.10) = steps between provisional summaries/figures (`None` = a quarter of the chain, `0` = off); `on_autosave(step, MCMCResult)` receives each of them. `MCMCResult`: `.samples`, `.chain`, `.acceptance_fraction`, `.param_names`, `.summary` (p16/p50/p84 (+`p50_linear`)). |
 | `plot_mcmc(mres, out_dir) → {"corner": path, "trace": path}` | writes both figures (a key is missing if that plot failed) |
 | `verify_with_glafic(scene, obs, out_dir, opt_loss=…) → dict` / `verify_extend(result, out_dir)` / `reference_check(scene, obs)` | §7.8; never raise — check `["ok"]` |
 | `set_loss(cfg, loss=None, *, preset=None, target="Loss")` / `get_loss(cfg)` / `clear_loss(cfg)` | set / read / clear this config's cost function (§7.2.1). `loss` may be an expression string, block source, or a plain `def` function whose parameter names are built-in variables (a parameter with a default becomes a constant). Only the **source** travels, so it survives the DE and emcee worker pools; lambdas and REPL-defined functions are rejected. `target="Loss_2"` sets `fine_tuning` round 2. A block set from Python outranks the file's own block. |
@@ -2004,6 +2037,8 @@ Function reference (the essentials):
 | `loss_variables(mode="point", n_img=4)` / `loss_header(...)` / `loss_presets(cfg=None)` | the built-in variable catalogue (bilingual docs), the read-only reference text, and the presets a run would see |
 | `loss_text(loss, target="Loss")` / `insert_loss(dat_text, loss, target="Loss")` | render the `######` block / splice it into (or replace it in) a whole `.dat` text and return the new text |
 | `engine(name)` | §9.3 |
+| `glafic` / `glafic_command(command, *args)` / `glafic_run(input_file, cwd=None, interactive=False, capture=False, timeout=None)` / `glafic_bin()` | glafic's own interface, complete (§9.3.1): the `glafic` module itself, any command of the glafic program run in-process, a classic input file run by the bundled executable, and the path of that executable |
+| `glafic_to_glade(text, obs_text=None, prior_text=None, base_dir=None, free="box")` / `glafic_file_to_glade(path)` / `glade_to_glafic(cfg)` | The file translators of §9.5: a glafic fit (input + observation + prior files) → `{"model", "obs", "notes", "files"}` of `.dat` text that runs as it is, and a config → a glafic input bundle. `load_config` also takes a glafic input file directly |
 
 Caveat for library users: `load_config(..., with_defaults=True)` is what gives you
 the documented defaults; the lower-level `DEConfig.from_cfg` fallback for a missing
@@ -2039,6 +2074,72 @@ coordinate converters, and `c2calc`/`c2calc_each`. Two glafic binding quirks: pa
 `init` arguments positionally (the first keyword is misspelled `omgea` upstream),
 and index-out-of-range errors in some calls **terminate the whole Python process**
 rather than raising.
+
+### 9.3.1 glafic's own interface (`glade.glafic`, `glafic_command`, `glafic_run`)
+
+GLADE carries the whole of glafic, and all of it is reachable from `import glade`.
+
+**The Python module.** `glade.glafic` *is* the bundled `glafic` module — the same
+object, not a wrapper (`glade.glafic is glafic`) — so a script written against
+glafic runs unchanged with `glafic.` replaced by `glade.glafic.`, or with only its
+import line swapped:
+
+```python
+from glade import glafic            # was: import glafic
+# equally: import glade.glafic as glafic / from glade.glafic import init, set_lens
+```
+
+All 55 functions of the binding are there (upstream's 54 plus GLADE's
+`c2calc_each`), both names drive one and the same model, and the C extension still
+loads on first use only. `glade.engine("cpu")` returns this module too.
+
+**The program's commands.** The glafic *program* understands 81 commands, at its
+`glafic>` prompt or after `start_command` in an input file; 44 of them have no
+Python function upstream. `glade.glafic_command` runs any command in-process, on
+the model the module currently holds:
+
+```python
+g = glade.glafic
+g.init_file("model.input")              # or init + set_lens + ... + model_init
+glade.glafic_command("writetd_point")   # time-delay surface -> <prefix>_td_point.fits
+glade.glafic_command("mock1", 1000, 2.0, -5, 5, -5, 5)   # = "mock1 1000 2.0 -5 5 -5 5"
+glade.glafic_command("""
+    kapparad 2.0 0.0 0.0 0.1 5.0 20
+    critdens 0.5 2.0
+""")                                    # a block: one command per line, # = comment
+```
+
+The arguments are those of the glafic manual (`glafic2/manual/man_glafic.pdf`), and
+the output lands where the program puts it: printed to the terminal and written to
+`<prefix>_*.dat` / `.fits` in the working directory. A change made this way
+(`reset_lens`, `mv_lens`, …) is seen by the Python functions afterwards. The
+commands that exist only here: `calcmr`, `calcextend[_ori]`, `writetd_extend`,
+`writetd_point`, `findsrcimg`, `writelens_splane`, `point_flux`,
+`writeimageall[_ori]`, `mock1/2/3`, `mockline`, `mockext1/2/3`, `writenoise`,
+`addnoise`, `varyone`, `varytwo`, `varyzs_extend`, `varyzs_point`, `varycosmo`,
+`randomize`, `opt_explore`, `mcmc_sigma`, `mcmc` and its six `mcmc_*`
+post-processors, `mv_lens/extend/point`, `printmodel`, `printopt`,
+`printlensplane`, `arcsec2mpc`, `mpc2arcsec`, `critdens`, `dismod`; `kapparad` /
+`kappacum` write the whole radial profile where `kappa_ave` / `kappa_cum` return
+one radius.
+
+Three guards that glafic itself lacks: an unknown command raises `ValueError`
+(glafic would skip a typo silently), so does a line longer than 249 bytes (it would
+overflow glafic's buffers), and a command sent before glafic was initialised raises
+`RuntimeError` (it would compute with an empty cosmology, or crash). Nothing in a
+block runs unless every line passes. The process-terminating quirk of §9.3 applies
+here unchanged, and a long command (`mcmc`, `opt_explore`) cannot be interrupted
+with Ctrl-C.
+
+**Input files.** `glade.glafic_run("model.input")` runs a classic input file with
+the bundled executable, exactly as `glafic model.input` in a shell;
+`cwd="models"` is `cd models` first. It returns a `subprocess.CompletedProcess` —
+check `.returncode` (glafic exits 1 on an error); `capture=True` collects the
+output instead of printing it, `timeout=` is in seconds. An input file with no
+closing `quit` ends instead of waiting at the prompt, unless `interactive=True`
+hands the prompt to your terminal. `glade.glafic_bin()` is the path of that
+executable (`None` if it is not built), and after `source env.sh` plain `glafic`
+on the shell is the same binary.
 
 ## 9.4 Using Rhongomyniad directly
 
@@ -2082,12 +2183,46 @@ python -m core.translate.cli to-glafic \
   -o exported/run
 ```
 
-`to-glade` writes `<base>_model.dat` (+ `<base>_obs.dat`). Conversion rules to know:
-glafic optimize-flags become **degenerate `{v, v}` bounds — widen them by hand**;
-observed positions are converted arcsec → mas; **`obs_x_flip = False` and zero
-`center_offset_*` are hard-coded** (fix them if your frame was sky-convention); an
-extended-source input yields an extend-mode `.dat` with the `W_*` weights appended
-and file paths as basenames (place the FITS files next to the `.dat` yourself).
+A glafic fit is spread over up to three files, and `to-glade` reads all three: the
+input file, plus the observation file (`readobs_point`) and the prior file
+(`parprior`) it names, looked up in the input's own folder (`--obs` / `--prior`
+point somewhere else). It writes `<base>_model.dat` (+ `<base>_obs.dat`), and **the
+result loads and runs unchanged** — nothing has to be widened by hand:
+
+| In the glafic files | In the GLADE files |
+|---|---|
+| a parameter flagged free in `start_setopt` | a `{lo, hi}` search box — never a zero-width `{v, v}`. In order of preference: the `range` row of the prior file; a `gauss` prior's mean ± 5σ; a default window around the glafic value (below). Every box is cut back to what the lens model accepts, because glafic *exits* on an out-of-range parameter. `--lock` writes the bare values instead (a fitted model). |
+| `match … 1.0 0.0` (a hard tie) | one shared variable `tie<n>_<param>` used by both parameters (§6.6); a tie onto a *fixed* parameter is simply that value |
+| `gauss` priors, soft `match`, `relrange` | terms of the `Loss` block, written with the model-parameter variables (`sie1_x`, …; §7.2.1). A prior on a locked parameter becomes its constant value |
+| the χ² | a `Loss` block: `chi2_pos`, plus the flux term glafic uses for the file's `chi2_usemag` (`0`: one free normalisation for all images; `1`: magnitudes with a free zero point; `-1`: the column is the magnification → `chi2_mag`), plus the priors. `core/tests/test_translate.py` checks it against glafic's own `c2calc` to 1e-9 |
+| `chi2_checknimg 1` / `0` | `center_image_ignore = True` + `ignore_center_mag = 0.0` (exactly the observed number of images) / `center_image_ignore = False` (one extra image allowed) |
+| the observation file | the four `obs_*_list` arrays, arcsec → mas, in glafic's own frame (`obs_x_flip = False`, zero `center_offset_*` — change these only if your data used the sky convention). A sigma of 0, glafic's "do not use", is written as `1e30`: no weight in any loss, no error bar in the figure |
+| `extend` lines / `readobs_extend` | an extend-mode config. The FITS, mask, observation and prior files are passed on **by name** (basenames — put them next to the `.dat`), because in extend mode the loss is glafic's own `c2calc`, which reads them itself |
+
+Default windows, used only where the prior file says nothing: positions ± 0.25 R
+(the source ± 0.5 R), R being half the largest image separation; angles ± 90°;
+ellipticity 0 – 0.8; masses, shear and convergence a factor of 10 either side;
+velocity dispersions and Einstein radii a factor of 2; radii, concentrations and
+indices a factor of 3; redshifts ± 20 %. A comment block under the components lists
+every box, the glafic start value and where the box came from.
+
+What GLADE cannot express is **reported, never dropped in silence** — as `note:`
+lines of the CLI, in the import dialog, in the header of the written file, and as
+warnings when a glafic file is loaded directly: time delays (the point path does
+not fit them; they are kept as `obs_td_list` / `obs_td_err_list` and `hvary` stays
+locked); more than one point source (the first one with observations is converted);
+`mapprior`; a tie with a ratio other than 1, or onto a source; `chi2_splane 1`;
+settings that change what a model means (`nfw_users`, `hodensity`, …); a PSF in
+extend mode; commands that change the model (`reset_*`, `mv_*`).
+
+**A glafic input can also be used directly, without converting it first.**
+`glade.load_config(["model.input"])`, `webui/runjob.py --files model.input …` and
+the FindImage rails take it wherever a `.dat` is expected — alone, or together with
+`.dat` files that carry, say, the DE settings. It is recognised by its content,
+translated in memory by the rules above, and the log shows a `glafic_input` warning
+followed by the notes. (On the Glafic rail a native input is still run verbatim by
+the glafic binary.) From Python the converter itself is
+`core.translate.glafic_file_to_glade(path)` → `{"model", "obs", "notes", "files"}`.
 
 `to-glafic` writes `<prefix>_model.input`, and when anything is optimizable also
 `<prefix>_obs.dat` + `<prefix>_prior.dat` with an `optimize` command wired in — an
@@ -2237,8 +2372,12 @@ tables), `ULIM_JHK 1.0e-8` (integral lower cutoff).
 - *`[blocked] the GPU backend needs PyTorch … importing torch failed`* → install a
   CUDA PyTorch wheel into the venv (§3.3), or use the CPU/MCMC rails.
 - *`[blocked] no optimizable {lo,hi} parameters.`* → everything in your `.dat` is
-  locked (common right after a glafic import, which produces `{v, v}` degenerate
-  bounds — widen them).
+  locked: write at least one parameter as `{lo, hi}`. (A glafic import gives every
+  parameter glafic flags free a box; an input with no `start_setopt` flags has none.)
+- *`… = {v, v} has zero width; this is not a lock`* → a `{v, v}` box is neither a
+  lock nor a range: write the bare value `v` to lock the parameter, or a real
+  `{lo, hi}`. Files converted from glafic by V0.8.2 or older contain such boxes —
+  convert the glafic file again (§9.5), or widen them.
 - *No terminal window appears* → no supported emulator found; the job still runs
   detached and streams to the browser. `sudo apt install gnome-terminal` (WSLg) to
   get windows. In detached mode, keep `MCMC_WORKERS = 1` (§7.7).
@@ -2374,6 +2513,7 @@ tables), `ULIM_JHK 1.0e-8` (integral lower cutoff).
 | 0.8.0 "Crave" | **custom cost functions** — `###### Loss` blocks, the preset registry, the Settings › Cost Function page, the `glade.set_loss` family, the `fine_tuning` 5-tuple; **resumable MCMC** (`mcmc_chain.h5`), `MCMC_MOVES`, `MCMC_INIT_COV`, the auto-sized init ball, tau/ESS diagnostics |
 | 0.8.1 | GPU out-of-memory recovery and the `chunk_size` key; `CMAES_STOP_AT_LOSS`; overhauled Editor templates |
 | 0.8.2 | **optimizer autosave + exact resume** — `Iteration_autosave`, `autosave/checkpoint.pkl`, provisional `best_params.txt`/`result.png`/`glade_output`, automatic CLI resume and `--fresh`, the WebUI ⟲ Resume button/picker, per-stage `fine_tuning` checkpoints and provisional MCMC summaries (§7.10) |
+| 0.8.3 | **glafic compatibility** — `glade.glafic` is the glafic module itself, `glafic_command` / `glafic_run` reach every command and input file (§9.3.1); a glafic fit (input + observation + prior files) converts into a config that runs unchanged, and a glafic input can be selected or loaded directly (§9.5); secondary images of compact perturbers are searched for and counted (§7.2); `{v, v}` boxes are refused; `run_mcmc(init=)`; the `readobs_extend` mask fix in the bundled glafic |
 
 Full changelogs: `Update.txt` (Chinese) and `update_en.txt` (English).
 

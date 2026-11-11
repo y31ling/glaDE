@@ -10,4 +10,4 @@ Sub-packages
 """
 
 __all__ = ["format"]
-__version__ = "0.8.2"
+__version__ = "0.8.3"

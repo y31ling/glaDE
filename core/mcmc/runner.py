@@ -38,6 +38,9 @@ _EXEC_ONLY_KEYS = frozenset({
     "glafic_verified", "OUTPUT_PREFIX",
     "MCMC_MOVES", "MCMC_INIT_COV",
     "Iteration_autosave",          # V0.8.2 optimizer-autosave cadence
+    # pure GPU batching (the chunk a population is split into); it cannot
+    # change a single likelihood value, so changing it must not refuse a resume
+    "chunk_size",
 })
 
 
@@ -497,7 +500,8 @@ def run_mcmc(problem: OptProblem, obs: ObsData, loss_cfg,
              extend_spec=None,
              checkpoint: Optional[str] = None,
              autosave_every: Optional[int] = None,
-             on_autosave: Optional[Callable[[int, MCMCResult], None]] = None
+             on_autosave: Optional[Callable[[int, MCMCResult], None]] = None,
+             init: Optional[np.ndarray] = None,
              ) -> MCMCResult:
     """Run emcee. For an extended-source problem (``problem.extend_mode`` with an
     ``extend_spec``), the likelihood is ``-0.5 * weighted c2calc loss`` — glafic
@@ -509,6 +513,12 @@ def run_mcmc(problem: OptProblem, obs: ObsData, loss_cfg,
     every ``autosave_every`` steps (``None`` = a quarter of ``MCMC_NSTEPS``,
     ``0`` = never), so the caller can write intermediate summaries and
     figures; the chain itself is already flushed per step by ``checkpoint``.
+
+    ``init`` (V0.8.3) is a caller-built initial ensemble, shape ``(nwalkers,
+    ndim)`` in search space: it replaces the ball / Laplace / probe
+    initialisation (a flat-top or otherwise non-Gaussian target has no
+    curvature for those to measure). Walkers are clipped into the box and the
+    zero-likelihood repair below still applies. Ignored when resuming.
 
     ``checkpoint`` is an HDF5 path. Every accepted step is flushed to it, and a
     later call pointed at the same file resumes from the last one — a run killed
@@ -568,7 +578,16 @@ def run_mcmc(problem: OptProblem, obs: ObsData, loss_cfg,
     width = hi - lo
     auto_pert = best_x is not None and float(cfg.perturbation) <= 0.0
     pert = float(cfg.perturbation)          # auto mode overwrites this once probed
-    if best_x is not None and not auto_pert:                 # ball around the seed
+    user_init = init
+    if user_init is not None:                                # caller-built ensemble
+        init = np.clip(np.asarray(user_init, dtype=float), lo, hi)
+        if init.shape != (nwalkers, ndim):
+            raise ValueError(f"init has shape {init.shape}; this run needs "
+                             f"({nwalkers}, {ndim}) (nwalkers = max(MCMC_NWALKERS, 2*ndim+2))")
+        auto_pert = False
+        if pert <= 0.0:
+            pert = 1e-5
+    elif best_x is not None and not auto_pert:               # ball around the seed
         init = np.asarray(best_x, dtype=float) + rng.normal(
             0.0, cfg.perturbation * width, size=(nwalkers, ndim))
         init = np.clip(init, lo, hi)

@@ -84,6 +84,38 @@ def _check_user_vars(cfg: GladeConfig, issues: list[Issue]) -> None:
             source_file=cfg.provenance.get(name)))
 
 
+def _check_zero_width(cfg: GladeConfig, issues: list[Issue]) -> None:
+    """A ``{v, v}`` box is NOT a lock. The optimizers normalise every
+    dimension to [0, 1] by its width and fall back to a width of 1 search
+    unit when lo == hi (``core.optimize.cmaes.run_cmaes``: ``span =
+    np.where(ub > lb, ub - lb, 1.0)``), so such a parameter is searched over
+    ``[v, v + 1]`` -- a full dex for a mass -- and the start point moves off
+    the intended value. Refuse it and point at the bare-value form."""
+
+    def flag(name: str, val, source_file=None, lineno=None) -> None:
+        if (isinstance(val, Bounds) and not isinstance(val, SharedBounds)
+                and val.lo == val.hi):
+            issues.append(Issue(
+                ERROR, "zero_width_bounds",
+                f"{name} = {{{val.lo!r}, {val.hi!r}}} has zero width; this is not a "
+                f"lock -- the optimizers would search [{val.lo!r}, {val.lo!r} + 1 "
+                f"search unit] (a full dex for a mass). Write the bare value "
+                f"{val.lo!r} to lock it, or give the box a real width",
+                source_file=source_file, lineno=lineno))
+
+    for sec in ("source", "cosmology", "other"):
+        for name, val in getattr(cfg, sec).items():
+            flag(f"'{name}'", val, source_file=cfg.provenance.get(name))
+    for comp in cfg.components:
+        spec = schema.model(comp.type)
+        flag(f"component '{comp.name}' redshift", comp.z,
+             source_file=comp.source_file, lineno=comp.lineno)
+        for j, p in enumerate(comp.params):
+            pname = spec.params[j].name if (spec and j < len(spec.params)) else f"p{j + 1}"
+            flag(f"component '{comp.name}' parameter '{pname}'", p,
+                 source_file=comp.source_file, lineno=comp.lineno)
+
+
 def _check_loss_blocks(cfg: GladeConfig, issues: list[Issue]) -> None:
     """V0.8 ``Loss`` / ``Loss_n`` values must be fenced blocks that compile
     and evaluate on synthetic data; a round block without fine_tuning warns."""
@@ -331,6 +363,7 @@ def validate(cfg: GladeConfig, backend: Optional[str] = None) -> list[Issue]:
     _check_unfilled_scalars(cfg, issues)
     _check_obs(cfg, issues)
     _check_user_vars(cfg, issues)
+    _check_zero_width(cfg, issues)
     _check_loss_blocks(cfg, issues)
 
     known_scalars = frozenset(cfg.all_scalars())

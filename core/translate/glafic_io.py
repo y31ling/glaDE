@@ -11,10 +11,23 @@ Canonical glafic2 grammar (from ``glafic2/init.c``):
 
 We also tolerate the older ``lens <type> <id> <z> <p1..p7>`` variant (9 numbers
 after the type) by dropping the leading id. Optimization flags are read from an
-optional ``start_setopt ... end_setopt`` block (one row of 0/1 flags per lens,
-then one for the point), and observations from ``start_obs ... end_obs`` /
-``readobs_point`` files using glafic's column layout
-``x y mag sigma_pos sigma_mag 0 0 flag`` (positions in arcsec).
+optional ``start_setopt ... end_setopt`` block (one row of 0/1 flags per
+``lens`` / ``extend`` / ``point`` / ``psf`` line, in the order those lines
+appear in the startup block -- glafic's ``order_opt``).
+
+A glafic fit is spread over up to three files, and all three are read here:
+
+* the input file (:func:`parse_glafic_input`): primary and secondary
+  parameters, the model, the flags and the command block, from which the
+  names of the other two are taken (``readobs_point`` / ``parprior``);
+* the point-source observation file (:func:`parse_glafic_point_obs`):
+  ``id nimg zs [zserr]`` then ``nimg`` rows
+  ``x y flux sigma_pos sigma_flux td sigma_td parity`` (arcsec, days);
+* the prior file (:func:`parse_glafic_prior`): ``range`` / ``gauss`` /
+  ``match`` / ``relrange`` rows.
+
+``start_obs ... end_obs`` is GLADE's own round-trip wrapper around the same
+observation rows (glafic itself does not read it).
 """
 from __future__ import annotations
 
@@ -28,6 +41,32 @@ PRIMARY_FLOAT_KEYS = (
     "xmin", "ymin", "xmax", "ymax", "pix_ext", "pix_poi",
 )
 PRIMARY_INT_KEYS = ("maxlev",)
+
+# Secondary parameters, spelled as in an input file: init_para2_body() in
+# glafic2/init.c (core/tests/test_translate.py checks the three tuples against
+# that source, which is where a glafic upgrade shows up).
+SECONDARY_INT_KEYS = (
+    "ovary", "lvary", "wvary", "hvary", "ran_seed", "flag_hodensity",
+    "gnfw_usetab", "ein_usetab", "nfw_users", "nmax_poi_ite", "ang_step",
+    "outformat_exp", "flatfix", "flag_outpot", "nmax_amoeba",
+    "nmax_amoeba_point", "chi2_splane", "chi2_checknimg", "chi2_usemag",
+    "chi2_restart", "chi2_restart_max", "obs_ncomb", "skyfix", "seeing_sub",
+    "flag_extref", "num_pixint", "flag_srcsbin", "flag_extnorm", "nmax_srcs",
+    "nmax_fft", "addwcs", "flag_mcmcall", "flag_pow_tm15",
+)
+SECONDARY_FLOAT_KEYS = (
+    "hodensity", "max_poi_tol", "poi_imag_max", "poi_imag_min", "imag_ceil",
+    "smallcore", "amoeba_tol1", "amoeba_tol2", "amoeba_dp_mass",
+    "amoeba_dp_xy", "amoeba_dp_e", "amoeba_dp_ang", "amoeba_dp_r",
+    "amoeba_dp_n", "amoeba_dp_z", "amoeba_dp_cos", "amoeba_delmin",
+    "amoeba_delmax", "amoeba_dp_psfw", "amoeba_dp_psfe", "amoeba_dp_psfpa",
+    "amoeba_dp_psfb", "amoeba_dp_psff", "chi2pen_range", "chi2pen_nimg",
+    "chi2pen_parity", "obs_gain", "obs_readnoise", "noise_clip",
+    "skyfix_value", "psfconv_size", "bicub_a", "source_calcr0",
+    "source_refr0", "srcsbinsize", "wcs_ra0", "wcs_dec0", "dr_lens_center",
+    "tol_pow_tm15",
+)
+SECONDARY_STR_KEYS = ("galfile", "srcfile")
 
 
 @dataclass
@@ -48,10 +87,49 @@ class GlaficExtend:
 
 
 @dataclass
-class GlaficObs:
+class GlaficPoint:
+    """One ``point`` line: a point source and its 3 flags (zs, xs, ys)."""
     zs: float
-    # each image: (x_arcsec, y_arcsec, mag, sigma_pos_arcsec, sigma_mag, flag)
+    x: float
+    y: float
+    opt: Optional[list[int]] = None
+
+
+@dataclass
+class GlaficObs:
+    zs: Optional[float]
+    # each image: (x_arcsec, y_arcsec, flux, sigma_pos_arcsec, sigma_flux, parity)
+    # -- "flux" is whatever the file holds: a flux in arbitrary units, a
+    # magnitude or a magnification, depending on glafic's chi2_usemag.
     images: list[tuple] = field(default_factory=list)
+    # (time_delay_days, sigma_td) per image, aligned with ``images``; empty
+    # when the source format carries none.
+    td: list[tuple] = field(default_factory=list)
+    source_id: int = 1               # the `point` this block belongs to
+    zs_err: float = 0.0
+
+
+@dataclass
+class GlaficPrior:
+    """One row of a ``parprior`` file.
+
+    ``kind``: ``range`` (hard ``a <= p <= b``), ``gauss`` (mean ``a``, sigma
+    ``b``; ``b < 0`` = on log10), ``match`` (``p = a * ref``, sigma ``b``:
+    ``0`` = exact tie, ``< 0`` = on log10), ``relrange``
+    (``a * ref <= p <= b * ref``). ``target`` is ``lens`` / ``extend`` /
+    ``point`` / ``psf`` / ``omega`` / ``lambda`` / ``weos`` / ``hubble``, or
+    ``extlens`` / ``poilens`` for a tie to a lens parameter. ``i`` / ``j`` are
+    glafic's 1-based object and parameter numbers (parameter 1 = the
+    redshift); ``ii`` / ``jj`` the referenced ones.
+    """
+    kind: str
+    target: str
+    i: int = 0
+    j: int = 0
+    a: float = 0.0
+    b: float = 0.0
+    ii: int = 0
+    jj: int = 0
 
 
 @dataclass
@@ -59,11 +137,24 @@ class GlaficModel:
     primary: dict = field(default_factory=dict)   # keys use 'lambda' (glafic spelling)
     prefix: str = "out"
     lenses: list[GlaficLens] = field(default_factory=list)
+    # the FIRST point source (kept for the single-source callers); every
+    # `point` line is in ``points``
     source_z: Optional[float] = None
     source_x: Optional[float] = None
     source_y: Optional[float] = None
     point_opt: Optional[list[int]] = None          # 3 flags (zs, xs, ys)
+    points: list[GlaficPoint] = field(default_factory=list)
     obs: Optional[GlaficObs] = None
+    # the readobs_point file, by source id (filled by the converter)
+    obs_all: dict = field(default_factory=dict)
+    priors: list = field(default_factory=list)     # GlaficPrior rows (parprior file)
+    psf: Optional[list[float]] = None              # the `psf` line (9 numbers)
+    # startup order of the model lines, ('lens' | 'extend' | 'point' | 'psf',
+    # index) -- the order start_setopt rows are read in
+    order: list = field(default_factory=list)
+    commands: list = field(default_factory=list)   # start_command lines, tokenised
+    map_prior_file: Optional[str] = None           # mapprior file
+    psf_file: Optional[str] = None                 # readpsf FITS
     # extended-source additions (populated by the python-script parser)
     extends: list[GlaficExtend] = field(default_factory=list)
     secondary: dict = field(default_factory=dict)  # set_secondary key -> value
@@ -94,11 +185,41 @@ def _tokens(line: str) -> list[str]:
     return line.split()
 
 
+def _note_command(model: GlaficModel, tok: list[str]) -> None:
+    """Record the files a command-block line loads (the names glafic reads
+    with ``sscanf("%s %s")``: one word, relative to its working directory)."""
+    key = tok[0]
+    if len(tok) < 2:
+        return
+    if key == "readobs_point":
+        model.constraint_file = tok[1]
+    elif key == "parprior":
+        model.prior_file = tok[1]
+    elif key == "mapprior":
+        model.map_prior_file = tok[1]
+    elif key == "readobs_extend":
+        model.extended_file = tok[1]
+        if len(tok) >= 3:
+            model.mask_file = tok[2]
+    elif key == "readnoise_extend":
+        model.noise_file = tok[1]
+    elif key == "readpsf":
+        model.psf_file = tok[1]
+
+
 def parse_glafic_input(text: str) -> GlaficModel:
+    """Parse a glafic input file (see the module docstring for the grammar).
+
+    Lenient where glafic is strict: bare ``lens`` / ``point`` lines without a
+    ``startup`` block (the model block of an ``_optresult.dat``) are accepted.
+    The command block is not executed, only recorded (``model.commands``) and
+    scanned for the files it loads; it ends at ``quit``.
+    """
     model = GlaficModel()
     lines = text.splitlines()
     i = 0
     n = len(lines)
+    in_command = False
     while i < n:
         raw = lines[i]
         line = raw.split("#")[0].strip()
@@ -108,26 +229,60 @@ def parse_glafic_input(text: str) -> GlaficModel:
         tok = _tokens(line)
         key = tok[0]
 
+        if in_command:
+            if key == "quit":
+                break
+            model.commands.append(tok)
+            _note_command(model, tok)
+            continue
+
         if key in PRIMARY_FLOAT_KEYS and len(tok) >= 2:
             model.primary[key] = float(tok[1])
         elif key in PRIMARY_INT_KEYS and len(tok) >= 2:
             model.primary[key] = int(float(tok[1]))
         elif key == "prefix" and len(tok) >= 2:
             model.prefix = tok[1]
+        elif key in SECONDARY_INT_KEYS and len(tok) >= 2:
+            model.secondary[key] = int(float(tok[1]))
+        elif key in SECONDARY_FLOAT_KEYS and len(tok) >= 2:
+            model.secondary[key] = float(tok[1])
+        elif key in SECONDARY_STR_KEYS and len(tok) >= 2:
+            model.secondary[key] = tok[1]
         elif key == "startup":
             pass  # counts recomputed from the actual lines
         elif key == "lens":
+            model.order.append(("lens", len(model.lenses)))
             model.lenses.append(_parse_lens(tok))
+        elif key == "extend" and len(tok) >= 3:
+            model.order.append(("extend", len(model.extends)))
+            nums = [float(t) for t in tok[2:]]
+            model.extends.append(GlaficExtend(
+                type=tok[1], z=nums[0] if nums else 0.0,
+                params=(nums[1:] + [0.0] * NPAR)[:NPAR]))
         elif key == "point" and len(tok) >= 4:
-            model.source_z = float(tok[1])
-            model.source_x = float(tok[2])
-            model.source_y = float(tok[3])
+            model.order.append(("point", len(model.points)))
+            model.points.append(GlaficPoint(float(tok[1]), float(tok[2]),
+                                            float(tok[3])))
+        elif key == "psf" and len(tok) >= 2:
+            model.order.append(("psf", 0))
+            model.psf = [float(t) for t in tok[1:]]
         elif key == "start_setopt":
             i = _parse_setopt(lines, i, model)
         elif key in ("start_obs", "startobs"):
             i = _parse_obs(lines, i, model)
-        # any other keyword (commands, etc.) is ignored
+        elif key == "start_command":
+            in_command = True
+        # any other keyword is ignored
+    _sync_first_point(model)
     return model
+
+
+def _sync_first_point(model: GlaficModel) -> None:
+    """Mirror ``points[0]`` into the single-source attributes."""
+    if model.points:
+        p = model.points[0]
+        model.source_z, model.source_x, model.source_y = p.zs, p.x, p.y
+        model.point_opt = p.opt
 
 
 def _parse_lens(tok: list[str]) -> GlaficLens:
@@ -142,7 +297,9 @@ def _parse_lens(tok: list[str]) -> GlaficLens:
 
 
 def _parse_setopt(lines: list[str], i: int, model: GlaficModel) -> int:
-    """Read flag rows until end_setopt; assign to lenses in order, then point."""
+    """Read flag rows until end_setopt and hand them out in startup order
+    (one row per ``lens`` / ``extend`` / ``point`` / ``psf`` line, as glafic's
+    ``setopt()`` does with ``order_opt``)."""
     rows: list[list[int]] = []
     n = len(lines)
     while i < n:
@@ -157,18 +314,33 @@ def _parse_setopt(lines: list[str], i: int, model: GlaficModel) -> int:
                  for t in line.replace(",", " ").split()
                  if t not in ("", "]")]
         rows.append(flags)
-    for k, lens in enumerate(model.lenses):
-        if k < len(rows):
-            lens.opt = (rows[k] + [0] * (NPAR + 1))[: NPAR + 1]
-    if len(rows) > len(model.lenses):
-        model.point_opt = (rows[len(model.lenses)] + [0, 0, 0])[:3]
+    for row, (kind, k) in zip(rows, model.order):
+        if kind == "lens":
+            model.lenses[k].opt = (row + [0] * (NPAR + 1))[: NPAR + 1]
+        elif kind == "extend":
+            model.extends[k].opt = (row + [0] * (NPAR + 1))[: NPAR + 1]
+        elif kind == "point":
+            model.points[k].opt = (row + [0, 0, 0])[:3]
+        # a psf row carries the 9 PSF flags; GLADE has no PSF parameters
     return i
+
+
+def _obs_row(vals: list[float]) -> tuple:
+    """``(image 6-tuple, (td, sigma_td))`` from one observation row
+    ``x y flux [sigma_pos] [sigma_flux] [td] [sigma_td] [parity]``."""
+    v = vals + [0.0] * (8 - len(vals))
+    # with 6 or 7 columns the last one is the parity flag (the pre-V0.8.3
+    # reader took the last column, whatever the count)
+    parity = vals[-1] if 5 < len(vals) < 8 else v[7]
+    td = (v[5], v[6]) if len(vals) >= 8 else (0.0, 0.0)
+    return (v[0], v[1], v[2], v[3], v[4], parity), td
 
 
 def _parse_obs(lines: list[str], i: int, model: GlaficModel) -> int:
     n = len(lines)
     header = None
     images: list[tuple] = []
+    tds: list[tuple] = []
     while i < n:
         line = lines[i].split("#")[0].strip()
         i += 1
@@ -178,20 +350,99 @@ def _parse_obs(lines: list[str], i: int, model: GlaficModel) -> int:
             break
         vals = [float(t) for t in line.split()]
         if header is None:
-            # header: <point_id> <n_images> <z_source> <something>
+            # header: <point_id> <n_images> <z_source> <zs_err>
             header = vals
             continue
-        # image columns: x y mag [sigma_pos] [sigma_mag] [..] [..] [flag]
-        x = vals[0] if len(vals) > 0 else 0.0
-        y = vals[1] if len(vals) > 1 else 0.0
-        mag = vals[2] if len(vals) > 2 else 0.0
-        spos = vals[3] if len(vals) > 3 else 0.0
-        smag = vals[4] if len(vals) > 4 else 0.0
-        flag = vals[-1] if len(vals) > 5 else 0.0
-        images.append((x, y, mag, spos, smag, flag))
+        img, td = _obs_row(vals)
+        images.append(img)
+        tds.append(td)
     zs = header[2] if header and len(header) > 2 else (model.source_z or 0.0)
-    model.obs = GlaficObs(zs=zs, images=images)
+    model.obs = GlaficObs(zs=zs, images=images, td=tds)
     return i
+
+
+def parse_glafic_point_obs(text: str) -> dict:
+    """Parse a ``readobs_point`` file into ``{source_id: GlaficObs}``.
+
+    Each source is a header ``id nimg [zs [zserr]]`` followed by ``nimg`` rows
+    ``x y flux sigma_pos sigma_flux td sigma_td parity`` (arcsec; time delays
+    in days). A sigma of 0 means glafic does not use that quantity; ``zs`` is
+    None when the header leaves it out (glafic then keeps the model's).
+    Blank lines and ``#`` comments are skipped, also between the rows (glafic
+    itself wants the rows consecutive).
+    """
+    out: dict = {}
+    rows = [ln.split("#")[0].split() for ln in text.splitlines()]
+    rows = [r for r in rows if r]
+    k = 0
+    while k < len(rows):
+        head = rows[k]
+        k += 1
+        try:
+            sid, nimg = int(head[0]), int(head[1])
+        except (ValueError, IndexError):
+            raise ValueError(
+                f"not a glafic point-observation file: expected a header "
+                f"'id nimg zs', got {' '.join(head)!r}") from None
+        zs = float(head[2]) if len(head) > 2 else None
+        if zs is not None and zs < 0.0:
+            zs = None
+        obs = GlaficObs(zs=zs, source_id=sid,
+                        zs_err=float(head[3]) if len(head) > 3 else 0.0)
+        if len(rows) - k < nimg:
+            raise ValueError(
+                f"glafic point-observation file: source {sid} announces "
+                f"{nimg} image(s) but only {len(rows) - k} row(s) follow")
+        for r in rows[k:k + nimg]:
+            img, td = _obs_row([float(t) for t in r[:8]])
+            obs.images.append(img)
+            obs.td.append(td)
+        k += nimg
+        out[sid] = obs
+    return out
+
+
+_PRIOR_COSMO = ("omega", "lambda", "weos", "hubble")
+
+
+def parse_glafic_prior(text: str) -> list:
+    """Parse a ``parprior`` file into :class:`GlaficPrior` rows, in file order
+    (glafic keeps the last row given for a parameter). Malformed and unknown
+    rows are skipped, as an input that glafic itself would refuse is not this
+    reader's to diagnose."""
+    out: list = []
+    for raw in text.splitlines():
+        tok = raw.split("#")[0].split()
+        if len(tok) < 2:
+            continue
+        kind, target = tok[0], tok[1]
+        try:
+            if kind in ("range", "gauss"):
+                if target in ("lens", "extend", "point") and len(tok) >= 6:
+                    out.append(GlaficPrior(kind, target, int(tok[2]), int(tok[3]),
+                                           float(tok[4]), float(tok[5])))
+                elif target == "psf" and len(tok) >= 5:
+                    out.append(GlaficPrior(kind, target, 0, int(tok[2]),
+                                           float(tok[3]), float(tok[4])))
+                elif target in _PRIOR_COSMO and len(tok) >= 4:
+                    out.append(GlaficPrior(kind, target, 0, 0,
+                                           float(tok[2]), float(tok[3])))
+            elif kind in ("match", "relrange"):
+                if target == "psf" and len(tok) >= 6:
+                    out.append(GlaficPrior(kind, target, 0, int(tok[2]),
+                                           float(tok[4]), float(tok[5]),
+                                           0, int(tok[3])))
+                elif (target in ("lens", "extend", "point", "extlens", "poilens")
+                      and len(tok) >= 8):
+                    out.append(GlaficPrior(kind, target, int(tok[2]), int(tok[3]),
+                                           float(tok[6]), float(tok[7]),
+                                           int(tok[4]), int(tok[5])))
+            elif kind == "obsext" and len(tok) >= 4:
+                out.append(GlaficPrior(kind, "extend", int(tok[1]), 0,
+                                       float(tok[2]), float(tok[3])))
+        except ValueError:
+            continue
+    return out
 
 
 # --------------------------------------------------------------------------- #
@@ -199,8 +450,14 @@ def _parse_obs(lines: list[str], i: int, model: GlaficModel) -> int:
 # --------------------------------------------------------------------------- #
 
 def looks_like_python(text: str) -> bool:
-    """Heuristic: is this a python glafic driver script rather than an input file?"""
-    return ("import glafic" in text) or ("glafic." in text)
+    """Heuristic: is this a python glafic driver script rather than an input
+    file? An ``import`` of glafic, or a call ``glafic.<function>(`` (which is
+    also what a script using ``glade.glafic`` contains); the word "glafic."
+    in a comment does not count."""
+    import re
+    return (re.search(r"(?m)^\s*(import\s+glafic|from\s+glafic\b|"
+                      r"from\s+glade\s+import\s+.*\bglafic\b)", text) is not None
+            or re.search(r"\bglafic\.\w+\s*\(", text) is not None)
 
 
 def _const_eval(node, variables: dict):
@@ -231,6 +488,8 @@ def parse_glafic_python(text: str) -> GlaficModel:
     variables: dict = {}
     lens_opt: dict[int, list[int]] = {}
     ext_opt: dict[int, list[int]] = {}
+    points: dict[int, GlaficPoint] = {}
+    point_opt: dict[int, list[int]] = {}
 
     tree = ast.parse(text)
 
@@ -247,8 +506,11 @@ def parse_glafic_python(text: str) -> GlaficModel:
         if not isinstance(call, ast.Call):
             continue
         fn = call.func
-        if not (isinstance(fn, ast.Attribute) and isinstance(fn.value, ast.Name)
-                and fn.value.id == "glafic"):
+        if not isinstance(fn, ast.Attribute):
+            continue
+        owner = fn.value                      # glafic.<fn>  or  glade.glafic.<fn>
+        if not ((isinstance(owner, ast.Name) and owner.id == "glafic")
+                or (isinstance(owner, ast.Attribute) and owner.attr == "glafic")):
             continue
         name = fn.attr
         args = [_const_eval(a, variables) for a in call.args]
@@ -281,15 +543,18 @@ def parse_glafic_python(text: str) -> GlaficModel:
             params = (nums[1:] + [0.0] * NPAR)[:NPAR]
             model.extends.append(GlaficExtend(type=str(args[1]), z=z, params=params))
         elif name == "set_point" and len(args) >= 4:
-            model.source_z = float(args[1])
-            model.source_x = float(args[2])
-            model.source_y = float(args[3])
+            points[int(args[0])] = GlaficPoint(float(args[1]), float(args[2]),
+                                               float(args[3]))
         elif name == "setopt_lens" and len(args) >= 2:
             lens_opt[int(args[0])] = [int(a) for a in args[1:]]
         elif name == "setopt_extend" and len(args) >= 2:
             ext_opt[int(args[0])] = [int(a) for a in args[1:]]
         elif name == "setopt_point" and len(args) >= 2:
-            model.point_opt = [int(a) for a in args[1:]][:3]
+            point_opt[int(args[0])] = ([int(a) for a in args[1:]] + [0, 0, 0])[:3]
+        elif name == "mapprior" and args:
+            model.map_prior_file = str(args[0])
+        elif name == "readpsf" and args:
+            model.psf_file = str(args[0])
         elif name == "readobs_extend" and args:
             model.extended_file = str(args[0])
             if len(args) >= 2 and isinstance(args[1], str):
@@ -308,6 +573,10 @@ def parse_glafic_python(text: str) -> GlaficModel:
     for k, ext in enumerate(model.extends, start=1):
         if k in ext_opt:
             ext.opt = (ext_opt[k] + [0] * (NPAR + 1))[: NPAR + 1]
+    for k in sorted(points):
+        points[k].opt = point_opt.get(k)
+        model.points.append(points[k])
+    _sync_first_point(model)
     return model
 
 
@@ -460,18 +729,29 @@ def render_glafic_prior(ranges: list, hubble_range: Optional[tuple] = None,
 
 
 def looks_like_glafic_input(text: str) -> bool:
-    """Heuristic: is *text* a native glafic input file (not a glade ``.dat``)?
+    """Is *text* a native glafic input file (not a glade ``.dat``)?
 
     glade ``.dat`` files carry ``'name': (...)`` component tuples and ``=``
-    scalar assignments; a glafic input has ``startup`` / ``lens`` lines and a
-    ``start_command`` block instead.
+    scalar assignments; a glafic input has neither, and has ``startup`` /
+    ``lens`` lines or a ``start_command`` block. Only real lines count: a
+    glade file whose comments mention those words stays a glade file (it is
+    this test that lets ``load_config`` take a glafic input directly).
     """
     import re
     if looks_like_python(text):
         return False
     if re.search(r"'[^']+'\s*:\s*\(", text):    # glade component tuple
         return False
-    markers = ("startup", "start_command", "end_startup", "start_setopt")
-    has_marker = any(m in text for m in markers)
-    has_lens = re.search(r"(?m)^\s*lens\s+\w", text) is not None
-    return has_marker or has_lens
+    found = False
+    for raw in text.splitlines():
+        line = raw.split("#")[0].strip()
+        if not line:
+            continue
+        if re.match(r"[A-Za-z_]\w*\s*=", line):  # glade scalar assignment
+            return False
+        tok = line.split()
+        if tok[0] in ("startup", "start_command", "end_startup", "start_setopt"):
+            found = True
+        elif tok[0] == "lens" and len(tok) >= 3:
+            found = True
+    return found

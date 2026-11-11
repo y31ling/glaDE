@@ -16,14 +16,30 @@ import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 
 
+#: An observational error at or above this is a place-holder for "not a
+#: constraint" -- what a glafic file writes as a sigma of 0 (see
+#: core.translate.convert.UNUSED_SIGMA). Nothing is drawn for it, so it cannot
+#: stretch an axis to 1e30.
+_UNUSED = 1.0e29
+
+
 def _sigma_array(sigma, n):
     if isinstance(sigma, (int, float)):
         return np.full(n, float(sigma))
     return np.asarray(sigma, dtype=float)
 
 
+def _err_bars(err):
+    """The error bars to draw: none for an unused quantity."""
+    e = np.asarray(err, dtype=float)
+    return np.where(np.isfinite(e) & (e < _UNUSED), e, 0.0)
+
+
 def _draw_sigma_lines(ax, x_positions, sigma, bar_w, show_2sigma):
-    if np.allclose(sigma, sigma[0]):
+    used = np.asarray(sigma, dtype=float) < _UNUSED
+    if not np.any(used):
+        return
+    if np.all(used) and np.allclose(sigma, sigma[0]):
         ax.axhline(sigma[0], linestyle="--", linewidth=1.5, color="blue",
                    label="1σ", alpha=0.7)
         if show_2sigma:
@@ -31,6 +47,8 @@ def _draw_sigma_lines(ax, x_positions, sigma, bar_w, show_2sigma):
                        label="2σ", alpha=0.7)
     else:
         for x, s in zip(x_positions, sigma):
+            if s >= _UNUSED:
+                continue
             ax.hlines(s, x - bar_w / 2, x + bar_w / 2, linestyles="--",
                       linewidth=2.0, colors="blue", alpha=0.7)
             if show_2sigma:
@@ -130,7 +148,7 @@ def plot_triptych(img_numbers, delta_pos_mas, sigma_pos_mas,
     if abs_mag:
         mo, mp, ma = np.abs(mo), np.abs(mp), np.abs(ma)
     ax.bar(idx - w, mo, width=w,
-           yerr=np.asarray(mu_obs_err, dtype=float), capsize=3,
+           yerr=_err_bars(mu_obs_err), capsize=3,
            label="|μ_obs|" if abs_mag else "μ_obs",
            color="skyblue", edgecolor="black", linewidth=1.5)
     ax.bar(idx, mp, width=w, hatch="//",
@@ -206,7 +224,7 @@ def plot_triptych_compare(img_numbers, delta_baseline, delta_optimized,
     if abs_mag:
         mo, mb, mp = np.abs(mo), np.abs(mb), np.abs(mp)
     ax.bar(idx - w, mo, width=w,
-           yerr=np.asarray(mu_obs_err, dtype=float), capsize=3,
+           yerr=_err_bars(mu_obs_err), capsize=3,
            label="|μ_obs|" if abs_mag else "μ_obs",
            color="skyblue", edgecolor="black", linewidth=1.5)
     ax.bar(idx, mb, width=w,

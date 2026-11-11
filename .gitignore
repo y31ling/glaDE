@@ -216,3 +216,25 @@ manual/Microimage_Blind_Spot_Plain_zh.md
 manual/jSO_Algorithm_Investigation_zh.md
 # systemd unit for the rented MCMC box (machine-specific paths).
 deploy/
+
+# ==================== V0.8.3 ====================
+# exception/ is the research workspace (studies run WITH GLADE: chains, scans,
+# reports -- tens of GB). Nothing in it ships except the two reproduction
+# cases already in git.
+exception/*
+!exception/nfwsersic_lens_sersic_source.input
+!exception/stripe_repro/
+# Study- and machine-specific scripts (the iPTF16geu photometry searches, the
+# report-figure chain analyses, the rented-server queue and watchdog). They
+# depend on the ignored trees above, so they stay local like tools/MCMC_GPU.py.
+tools/cal_watchdog.py
+tools/center_offsets.py
+tools/mass_map.py
+tools/mcmc_cap_audit.py
+tools/mcmc_figure_summary.py
+tools/mcmc_param_report.py
+tools/mcmc_queue.py
+tools/mcmc_seed_vs_chain.py
+tools/nfw_perturber_criterion.py
+tools/phot40_*.py
+tools/phot_audit.py

@@ -80,8 +80,17 @@ Multiple assignments to the **same name within one file** is an error.
   (V0.7.3 selection rule: the image nearest the macro-lens centre is dropped
   only when |mu| < `ignore_center_mag`; `ignore_global_mag` > 0 pre-drops any
   image below it, except inside a compact perturber's trigger zone on
-  auto_check paths; `center_image_ignore = False` = the pre-V0.7.3
-  unconditional lowest-|mu| drop at n_obs + 1). `auto_check` accepts
+  auto_check paths -- since V0.8.3 only a zone that holds an OBSERVED image
+  (`micro_audit.protect_zones`), and an exempted root that is not needed to
+  reach n_obs is dropped rather than counted as an extra image;
+  `center_image_ignore = False` = the pre-V0.7.3 unconditional lowest-|mu|
+  drop at n_obs + 1). On the batched GPU path (V0.8.3) the secondary images
+  of compact perturbers are searched for before these cuts -- the
+  Chang-Refsdal root of every point mass in closed form, and a 17 x 17 grid
+  of Newton starts in a box of half-width clamp(10 theta_scale, 10, 60) mas
+  around every compact perturber, verified in fp64 -- and appended to the
+  candidate's roots, which then go through the same cuts (so a root at or
+  above `ignore_global_mag` counts as an image). `auto_check` accepts
   True/False/0/1/2 — 2 (V0.7.3) = audited with STRICT in-loop gates: a
   candidate is micro-solved only when its plain loss strictly beats the
   previous generation's best AND its actual fixed-convention chi2
@@ -316,14 +325,17 @@ Multiple assignments to the **same name within one file** is an error.
 * `MCMC_PERTURBATION` (default `0.01`) is the initial ball as a fraction of
   each box width; `<= 0` (V0.8) means "size it automatically" — scales
   `1e-2 ... 1e-6` are probed and the largest whose median walker still has
-  log-prob `>= seed - ndim/2` is used.
+  log-prob `>= seed - ndim/2` is used. From Python, `run_mcmc(..., init=)`
+  (V0.8.3) takes a caller-built ensemble `(nwalkers, ndim)` in search space
+  instead (clipped into the box; ignored on resume).
 * Checkpointing (V0.8, point-source only): `run_mcmc(..., checkpoint=path)` —
   `webui/runjob.py --checkpoint`, default `<run dir>/mcmc_chain.h5` — flushes
   every step to HDF5 and resumes an existing file automatically, replaying no
   history and re-seeding no walker. The file carries a `glade_fingerprint`
   attribute hashing the prior, loss, grid, cosmology, the observations, every
   fixed model value and every dimension (V0.8.2 widened it; a chain written by
-  V0.8.0/0.8.1 still resumes and is re-stamped); a fingerprint or
+  V0.8.0/0.8.1 still resumes and is re-stamped; `chunk_size`, pure batching,
+  is left out since V0.8.3); a fingerprint or
   `(nwalkers, ndim)` mismatch is a hard error rather than two posteriors
   spliced together. Requires `h5py`.
 
@@ -541,8 +553,9 @@ referencable from component tuples:
   another) and on every backend; the batched GPU paths support them directly,
   except a variable on a component *redshift* or a `zs_fid` slot, which falls
   back to the (correct, slower) per-candidate evaluation. The glade→glafic
-  export resolves variables to concrete values (the tie is not representable
-  in a glafic input file).
+  export writes the first reference as the free parameter and every other one
+  as a glafic `match ... 1.0 0.0` tie in the prior file; the glafic→glade
+  import turns such a tie back into a shared variable (`tie<n>_<param>`).
 
 ## 3. Component tuples (lens + sub-structure share one stack)
 
@@ -595,6 +608,9 @@ The reverse (`3s`) forces any model to be displayed as a sub-structure.
   converted to `log10` internally. Their representative midpoint (used by the
   glade→glafic translator) is the **geometric mean**, so `{1E5, 1E7}` → `1E6`.
 * All other parameters are linear; their midpoint is the arithmetic mean.
+* A box needs a width: `{v, v}` is neither a lock nor a range and is refused
+  (`zero_width_bounds`) — the optimizers would search `[v, v + 1]` in search
+  units. Write the bare value to lock a parameter.
 
 ## 5. Multiple files (FindImage)
 
@@ -608,6 +624,83 @@ Selecting several `.dat` files merges them by section:
   verbatim from the legacy point-mass script). The four observation arrays and
   at least one component are **hard-required** — no defaults; the run is blocked
   with a clear message if they are absent.
+
+### glafic input files in place of `.dat` files
+
+`load_config` (and with it the CLI runner, the WebUI rails and
+`glade.load_config`) accepts a **native glafic input file** wherever a `.dat`
+is expected, alone or mixed with `.dat` files. It is recognised by content —
+no `'name': (...)` tuple and no `name = value` line, but a `startup` /
+`start_command` / `start_setopt` line or a `lens <model> ...` line outside
+comments (`core.translate.looks_like_glafic_input`) — and translated in memory
+by `core.translate.glafic_to_glade`, together with the observation and prior
+files it loads with `readobs_point` / `parprior` (read from its own
+directory). The issues then carry one `glafic_input` warning plus one
+`glafic_input_note` per thing that could not be carried over; an input with no
+lens is a `syntax` error. The Glafic (amoeba) rail is the exception: there a
+native input is handed to the glafic binary untouched.
+
+The translation, also available as `python -m core.translate.cli to-glade`
+(`<base>_model.dat` + `<base>_obs.dat`) and from the WebUI's
+*Import glafic → glade…*, produces a config that loads and runs unchanged:
+
+* **Model.** `lens` lines become component tuples in the same parameter order
+  (`<model><n>`, the most common redshift written once as `lens_z`); the
+  first point source with observations becomes `source_z` / `source_x` /
+  `source_y`; primary parameters map one to one (`lambda` → `lambda_cosmo`).
+  A free main-lens model (schema category `lens`) gets the `Nl` index suffix so
+  that being optimizable does not turn it into a sub-halo marker.
+* **Free parameters.** A flag of 1 in `start_setopt` (rows are read in the
+  order the `lens` / `extend` / `point` / `psf` lines appear, as glafic does)
+  becomes a `{lo, hi}` box, taken from, in this order: the `range` row of the
+  prior file; a `gauss` prior, mean ± 5σ (`sigma < 0`: ± 5|σ| dex); a default
+  window around the glafic value (`core/translate/ranges.py`: positions
+  ± 0.25 R, the source ± 0.5 R, with R half the largest image separation;
+  angles ± 90°; ellipticity 0 – 0.8; masses, shear, convergence × / ÷ 10;
+  velocity dispersions and Einstein radii × / ÷ 2; radii, concentrations,
+  indices × / ÷ 3; redshifts ± 20 %). Every box is intersected with what the
+  model accepts (`ranges.limits`, from `checkmodelpar_*` in `mass.c`: glafic
+  exits on an out-of-range parameter), and a log-searched parameter whose box
+  would start at 0 starts two decades below its value instead. A flag on a
+  slot the model does not use, or a box left with no width, locks the
+  parameter and says so. `free="lock"` / `--lock` writes bare values.
+* **Ties.** `match lens i j ii jj 1.0 0.0` onto a free parameter becomes one
+  shared variable `tie<n>_<param>` (§ User-defined variables) boxed by the
+  priors of either parameter; onto a fixed parameter it is that value. A ratio
+  other than 1, or a mass-like tied to a linear parameter, cannot be a shared
+  variable: the tied parameter is locked at `ratio × value` and noted.
+* **Cost function.** With observations present the file gets a `Loss` block
+  that is glafic's image-plane chi2: `chi2_pos`; the flux term for the input's
+  `chi2_usemag` — `0`: `Σ w (|f| − N|μ|)²` with the free normalisation
+  `N = Σ w|f||μ| / Σ w μ²`; `1`: magnitudes `m + 2.5 log10|μ|` about their
+  weighted mean; `-1`: `chi2_mag` under `abs_mag = True` — and `prior`: one `((p − mean)/σ)²` term
+  per `gauss` row (log10 form for `σ < 0`), one per soft `match`, written with
+  the model-parameter variables, plus the summed constant of the rows on locked
+  parameters. `relrange` rows and non-zero parity flags become
+  `Loss = INVALID` guards. `chi2_checknimg 1` → `center_image_ignore = True`,
+  `ignore_center_mag = 0.0`; `0` → `center_image_ignore = False`.
+  `core/tests/test_translate.py::test_translated_loss_is_glafic_chi2` compares
+  the block with `glafic.c2calc_each()` at the same model for all three
+  `chi2_usemag` values.
+* **Observations.** `id nimg zs` + rows `x y flux σ_pos σ_flux td σ_td parity`
+  → `obs_positions_mas_list` (arcsec → mas), `obs_magnifications_list` (the
+  flux column as it is), `obs_mag_errors_list`, `obs_pos_sigma_mas_list`, with
+  `center_offset_* = 0` and `obs_x_flip = False` (glafic's own frame). A sigma
+  of 0 — glafic's "not used" — is written as `1e30`
+  (`core.translate.UNUSED_SIGMA`): no weight in any loss, and no error bar in
+  the result figure. Time delays and parity flags are kept as `obs_td_list`,
+  `obs_td_err_list`, `obs_parity_list`.
+* **Extended sources.** `extend` lines / `readobs_extend` give an extend-mode
+  config: `ext<model>` components at their own redshifts, the FITS, mask,
+  observation and prior files passed on by basename, and the loss
+  `pos + flux + td + pixel + prior_pt + prior_ext + prior_lens + penalty` —
+  glafic's own `c2calc`, which applies the prior file itself, so only the
+  search boxes are taken from it here.
+* **Reported, not converted**: time delays in the point path (with `hvary`
+  left locked), further point sources, `mapprior`, ties onto a source,
+  `chi2_splane 1`, `nfw_users` / `flag_hodensity` / `hodensity` / `smallcore`
+  / `imag_ceil` / `poi_imag_*` at non-default values, a PSF in extend mode,
+  `reset_*` / `mv_*` commands, and extended-source models GLADE does not have.
 
 ## 6. Backends
 

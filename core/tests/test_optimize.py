@@ -425,15 +425,26 @@ def test_select_images_global_mag_filter():
     # being bright and non-central, over-images the candidate)
     sel = select_images(quad + [(0.4, 0.4, 0.05)], 4, cfg=lc)
     assert sel is None
-    # a protect zone exempts a below-cut image (the micro-image guard's seed):
-    # it survives, is nearest nothing central, and over-images the candidate
+    # a protect zone exempts a below-cut image from the cut (the micro-image
+    # guard's seed) only as far as it is NEEDED to reach n_obs (V0.8.3): next
+    # to a complete quad it is the perturber's own unobservable secondary
+    # image, and is dropped instead of over-imaging the candidate
     faint_seed = (0.4, 0.4, 0.02)
-    sel = select_images(quad + [faint_seed], 4, cfg=lc,
-                        protect=[(0.4, 0.4, 0.001)])
-    assert sel is None
+    zone = [(0.4, 0.4, 0.001)]
+    sel = select_images(quad + [faint_seed], 4, cfg=lc, protect=zone)
+    assert sel is not None and len(sel) == 4 and faint_seed not in sel
     # without the zone the same image is cut -> the quad passes
     sel = select_images(quad + [faint_seed], 4, cfg=lc)
     assert sel is not None and len(sel) == 4
+    # ... but where the protected root IS the fourth image it is kept, so that
+    # the audit can still measure the cluster it may stand for
+    sel = select_images(quad[:3] + [faint_seed], 4, cfg=lc, protect=zone)
+    assert sel is not None and len(sel) == 4 and faint_seed in sel
+    assert select_images(quad[:3] + [faint_seed], 4, cfg=lc) is None
+    # of several protected roots only the faintest surplus ones go
+    fainter = (0.4, 0.4005, 0.01)
+    sel = select_images(quad[:3] + [faint_seed, fainter], 4, cfg=lc, protect=zone)
+    assert sel is not None and faint_seed in sel and fainter not in sel
     # the cut can leave FEWER than n_obs: rejected unless allow_partial
     faint_quad = quad[:3] + [(0.3, -0.3, 0.01)]
     assert select_images(faint_quad, 4, cfg=lc) is None

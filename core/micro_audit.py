@@ -303,6 +303,32 @@ def find_compact_perturbers(scene: Scene) -> list[Perturber]:
     return out
 
 
+def protect_zones(perturbers: list[Perturber], obs: ObsData) -> list[tuple[float, float, float]]:
+    """Model-frame ``(x, y, r_arcsec)`` trigger circles that can hold an OBSERVED image.
+
+    A compact perturber always carries its own highly demagnified secondary
+    root a few mas from its centre. Exempting that root from the
+    ``ignore_global_mag`` cut is only meaningful where the perturber sits in
+    the trigger zone of an observed image (a single faint root there may be
+    an unresolved micro-image cluster whose Sigma|mu| the audit measures);
+    far from every image the same exemption turns the unobservable root into
+    a counted extra image and the candidate is rejected by the image-count
+    rule -- a free-position perturber anywhere else in the field was INVALID
+    for no physical reason (2026-11-03, +pm / +nfw / +king runs). The zone of
+    a perturber is therefore kept only when some observed image position
+    (``obs.positions - center_offset``) lies inside it."""
+    if not perturbers:
+        return []
+    co = np.asarray(obs.center_offset, dtype=float)
+    opos = np.asarray(obs.positions, dtype=float) - co
+    out = []
+    for p in perturbers:
+        r = p.r_trig_mas / 1000.0
+        if np.any(np.hypot(opos[:, 0] - p.x, opos[:, 1] - p.y) <= r):
+            out.append((p.x, p.y, r))
+    return out
+
+
 def nearest_perturber(perturbers: list[Perturber],
                       ix: float, iy: float) -> Optional[tuple[Perturber, float]]:
     """Closest perturber to a model-frame image position, as
@@ -656,7 +682,7 @@ def checked_point_source_loss(images, obs: ObsData, loss_cfg: LossConfig,
     # micro-image cluster the audit must still measure), and the candidate's
     # actual lens position drives the central-image rule.
     all_perturbers = find_compact_perturbers(scene)
-    protect = [(p.x, p.y, p.r_trig_mas / 1000.0) for p in all_perturbers]
+    protect = protect_zones(all_perturbers, obs)
     lens_center = (scene_lens_center(scene)
                    if loss_cfg.center_image_ignore else None)
     allow_partial = loss_cfg.missing_img_penalty > 0.0

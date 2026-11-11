@@ -676,6 +676,270 @@ class BatchedGPUObjective:
                 out[ci].append((x, y, m))
         return out
 
+
+    # -- point-mass secondary completion (sub-grid Chang-Refsdal roots) --------
+    _PM_SEC_ITERS = 14
+
+    def _pm_secondaries(self, images_list, arr_t=None, legacy_tensors=None):
+        """Append to every candidate's root list the Chang-Refsdal secondary
+        image of each point-mass component that the grid finder left out.
+
+        A point mass of Einstein radius theta_E in a smooth field always casts a
+        saddle image on the far side of the singularity, about theta_E^2/|s|
+        away from it (s = source position minus the macro-mapped position of
+        the point mass). For 1e7-1e8 h^-1 Msun perturbers 50-150 mas from a
+        bright image that root sits 3-15 mas from the singularity -- often
+        inside ONE finest grid cell (dp) -- yet can carry |mu| ~ 0.1-0.2, above
+        ignore_global_mag. Scored on the grid roots alone, an optimizer learns
+        to park perturbers exactly where the finder is blind (2026-11-05, the
+        three-point-mass run: loss 100 with a hidden |mu| = 0.14 image 5.5 mas
+        from a 1e7 point mass; a zoomed glafic findimg found it and the parity
+        count n+ - n- = 1 - N_pm confirmed it).
+
+        The local lens equation around each point mass,
+            A r - theta_E^2 r / |r|^2 = s,   A = Jacobian of ALL OTHER components
+        is solved by Newton from the weak-field start r0 = -theta_E^2 s/|s|^2;
+        the root (theta_pm + r, mu = 1/det J) is appended unless a finder root
+        already lies within max(2 dp, |r|) of it. Appended roots then pass
+        through the ordinary selection rules -- |mu| >= ignore_global_mag
+        counts as an image (an over-imaged candidate is rejected), fainter ones
+        are ignored like any resolved faint root -- so candidates whose
+        secondaries the finder DID resolve score bit-identically. The strong
+        regime (|s| < theta_E/2: the perturber sits on the image path and
+        splits it) is left to the micro-image audit, which zooms there anyway.
+        Fail-safe: any exception leaves the root lists untouched.
+        """
+        torch, c = self._torch, self._cache
+        ctx, dp = c["ctx"], c["dp"]
+        dt = self.dtype
+        fixed = list(c["fixed_lenses"])
+        specs = []                      # (mass (C,), x (C,), y (C,), other lenses)
+
+        def _flat(v, C):
+            if torch.is_tensor(v):
+                return v.reshape(-1).to(dt)
+            return torch.full((C,), float(v), device=self.device, dtype=dt)
+
+        if legacy_tensors is not None:
+            sx_t, sy_t, lm_t = legacy_tensors
+            C, Kk = sx_t.shape
+            z = float(c["lens_z"])
+            pm = [(torch.pow(10.0, lm_t[:, k]).to(dt), sx_t[:, k].to(dt), sy_t[:, k].to(dt)) for k in range(Kk)]
+            for k in range(Kk):
+                others = fixed + [("point", (z, pm[j][0], pm[j][1], pm[j][2], 0.0, 0.0, 0.0, 0.0))
+                                  for j in range(Kk) if j != k]
+                specs.append((pm[k][0], pm[k][1], pm[k][2], others))
+            xs_src = torch.full((C,), float(c["source_x"]), device=self.device, dtype=dt)
+            ys_src = torch.full((C,), float(c["source_y"]), device=self.device, dtype=dt)
+        else:
+            C = arr_t.shape[1]
+            opt = self._opt_lenses_t(arr_t)
+            opt_flat = [(name, tuple(_flat(v, C) if torch.is_tensor(v) else v for v in p)) for name, p in opt]
+            for k, (name, p) in enumerate(opt_flat):
+                if name != "point":
+                    continue
+                others = fixed + [opt_flat[j] for j in range(len(opt_flat)) if j != k]
+                specs.append((_flat(p[1], C), _flat(p[2], C), _flat(p[3], C), others))
+            for k, (name, p) in enumerate(fixed):
+                if name != "point":
+                    continue
+                others = [fixed[j] for j in range(len(fixed)) if j != k] + opt_flat
+                specs.append((_flat(p[1], C), _flat(p[2], C), _flat(p[3], C), others))
+            xs_src, ys_src = self._source_xy_t(arr_t)
+            xs_src, ys_src = xs_src.to(dt), ys_src.to(dt)
+        if not specs:
+            return
+        r_dup2 = (2.0 * dp) ** 2
+        for mass, x, y, others in specs:
+            if others:
+                ax, ay, kap, g1, g2, _phi, _mi = self._sum_lensmodel(
+                    ctx, others, x, y, need_kg=True, need_phi=False)
+            else:
+                ax = ay = kap = g1 = g2 = torch.zeros_like(x)
+            re2 = self._re2_point(mass, ctx).to(dt)
+            sx = xs_src - (x - ax)
+            sy = ys_src - (y - ay)
+            s2 = sx * sx + sy * sy
+            a11, a22, a12 = 1.0 - kap - g1, 1.0 - kap + g1, -g2
+            s2s = torch.clamp(s2, min=1e-30)
+            rx, ry = -re2 * sx / s2s, -re2 * sy / s2s
+            det = torch.ones_like(rx)
+            for _ in range(self._PM_SEC_ITERS):
+                r2 = torch.clamp(rx * rx + ry * ry, min=1e-30)
+                fx = a11 * rx + a12 * ry - re2 * rx / r2 - sx
+                fy = a12 * rx + a22 * ry - re2 * ry / r2 - sy
+                j11 = a11 - re2 * (1.0 - 2.0 * rx * rx / r2) / r2
+                j22 = a22 - re2 * (1.0 - 2.0 * ry * ry / r2) / r2
+                j12 = a12 + 2.0 * re2 * rx * ry / (r2 * r2)
+                det = j11 * j22 - j12 * j12
+                dets = torch.where(det.abs() < 1e-300, torch.full_like(det, 1e-300), det)
+                rx = rx - (j22 * fx - j12 * fy) / dets
+                ry = ry - (-j12 * fx + j11 * fy) / dets
+            r2 = torch.clamp(rx * rx + ry * ry, min=1e-30)
+            fx = a11 * rx + a12 * ry - re2 * rx / r2 - sx
+            fy = a12 * rx + a22 * ry - re2 * ry / r2 - sy
+            j11 = a11 - re2 * (1.0 - 2.0 * rx * rx / r2) / r2
+            j22 = a22 - re2 * (1.0 - 2.0 * ry * ry / r2) / r2
+            j12 = a12 + 2.0 * re2 * rx * ry / (r2 * r2)
+            det = j11 * j22 - j12 * j12
+            conv = ((fx * fx + fy * fy) < 1e-20) & (s2 > 0.25 * re2) & (r2 < 9.0 * re2) & torch.isfinite(det) & (det.abs() > 1e-12)
+            mu = 1.0 / torch.where(conv, det, torch.ones_like(det))
+            xs_, ys_, mu_, ok_, r2_ = ((x + rx).cpu().numpy(), (y + ry).cpu().numpy(), mu.cpu().numpy(),
+                                       conv.cpu().numpy(), r2.cpu().numpy())
+            for ci in range(C):
+                ims = images_list[ci]
+                if ims is None or not ok_[ci] or abs(mu_[ci]) > 1e3:
+                    continue
+                xr, yr = float(xs_[ci]), float(ys_[ci])
+                tol2 = max(r_dup2, float(r2_[ci]))
+                # a root of OPPOSITE parity is a different image even inside the dedup
+                # radius (2026-11-06: a |mu| = 0.20 saddle 1.6 mas from a 7e5 point mass sat
+                # 9.8 mas from the magnified Img4 root and was swallowed by the 2 dp radius)
+                if any((xr - im[0]) ** 2 + (yr - im[1]) ** 2 <= tol2 and im[2] * float(mu_[ci]) > 0.0 for im in ims):
+                    continue
+                ims.append((xr, yr, float(mu_[ci])))
+
+
+    # -- perturber-zone root completion (numerical, any compact profile) -------
+    _ZONE_N = 17             # Newton seeds per side of each perturber box
+    _ZONE_MIN_MAS = 10.0     # box half-width = clamp(10 theta_scale, MIN, MAX) [mas]
+    _ZONE_MAX_MAS = 60.0
+
+    def _zone_completion(self, arr, images_list, arr_t=None, legacy_tensors=None):
+        """Numerical counterpart of :meth:`_pm_secondaries` for EVERY compact
+        perturber (point / king / nfw / ...): a dense Newton seed grid in a box
+        of half-width clamp(10 theta_scale, 10, 60) mas around each perturber,
+        stage-1 Newton at the field dtype with the loose back-projection cut,
+        dedup at theta_scale/10, stage-2 fp64 polish with the strict 1e-8
+        arcsec verdict (the micro-audit's own two-stage scheme), and every
+        validated root farther than 2 dp from all grid roots is appended to
+        the candidate's root list. It closes the finder's blind spot for
+        extended compact perturbers, where no closed form exists: on
+        2026-11-05 a 1e8 h^-1 Msun King (e = 0.86, r_t = 29 mas) hid a
+        |mu| = 0.156 saddle 18 mas -- three finest cells -- from its centre
+        from both the GPU grid and glafic's maxlev-6 findimg; a zoomed glafic
+        found it and the official run built on it was invalid. Appended roots
+        go through the ordinary selection rules (>= ignore_global_mag counts
+        as an image). Fail-safe: any exception leaves the root lists alone.
+        """
+        from ..micro_audit import _merge_roots, find_compact_perturbers
+
+        torch, K = self._torch, self._K
+        cache = self._cache
+        ctx, dp = cache["ctx"], cache["dp"]
+        dev = self.device
+        boxes = []                                  # (cand, cx, cy, half, theta_scale_mas)
+        for c, ims in enumerate(images_list):
+            if ims is None:
+                continue
+            try:
+                scene = self.problem.make_scene(np.asarray(arr[:, c], dtype=float))
+            except Exception:  # noqa: BLE001
+                continue
+            for pert in find_compact_perturbers(scene):
+                half = min(max(10.0 * pert.theta_scale, self._ZONE_MIN_MAS), self._ZONE_MAX_MAS) / 1000.0
+                boxes.append((c, pert.x, pert.y, half, pert.theta_scale))
+        if not boxes:
+            return
+        n = self._ZONE_N
+        per_box = n * n
+        heavy = (any(name in _SCHRAMM for name, _ in cache["opt_lenses"])
+                 or any(name in _SCHRAMM for name, _ in cache["fixed_lenses"]))
+        max_seeds = 32768 if heavy else 131072
+        dt1 = cache["dt_grid"]
+        if dt1 == torch.float32:
+            max_seeds *= 2
+        max_boxes = max(1, max_seeds // per_box)
+        u = torch.linspace(-1.0, 1.0, n, device=dev, dtype=dt1)
+        ux, uy = torch.meshgrid(u, u, indexing="xy")
+        ux, uy = ux.reshape(-1), uy.reshape(-1)
+        reps = []                                   # (box index, x, y)
+        for s0 in range(0, len(boxes), max_boxes):
+            sl = boxes[s0:s0 + max_boxes]
+            B = len(sl)
+            cx_t = torch.tensor([b[1] for b in sl], device=dev, dtype=dt1).view(B, 1)
+            cy_t = torch.tensor([b[2] for b in sl], device=dev, dtype=dt1).view(B, 1)
+            h_t = torch.tensor([b[3] for b in sl], device=dev, dtype=dt1).view(B, 1)
+            xi = (cx_t + h_t * ux.view(1, per_box)).reshape(-1)
+            yi = (cy_t + h_t * uy.view(1, per_box)).reshape(-1)
+            x0, y0 = xi.clone(), yi.clone()
+            sp = (2.0 * h_t / (n - 1)).expand(B, per_box).reshape(-1)
+            seed_box = torch.arange(B, device=dev).view(B, 1).expand(B, per_box).reshape(-1)
+            cand_t = torch.tensor([b[0] for b in sl], device=dev)
+            seed_cand = cand_t[seed_box]
+            lenses, xs_tgt, ys_tgt = self._gather_local_lenses(seed_cand, dt1, arr_t, legacy_tensors)
+            for _ in range(K.DEF_NMAX_POI_ITE):
+                ax_t, ay_t, kap, g1, g2, _phi, _mi = self._sum_lensmodel(
+                    ctx, lenses, xi, yi, need_kg=True, need_phi=False)
+                pxx, pyy, pxy = kap + g1, kap - g1, g2
+                ff = xs_tgt - xi + ax_t
+                gg = ys_tgt - yi + ay_t
+                mm = (1.0 - pxx) * (1.0 - pyy) - pxy * pxy
+                xi = xi + ((1.0 - pyy) * ff + pxy * gg) / mm
+                yi = yi + ((1.0 - pxx) * gg + pxy * ff) / mm
+            ax_t, ay_t, *_rest = self._sum_lensmodel(ctx, lenses, xi, yi, need_kg=False, need_phi=False)
+            res2 = (xs_tgt - xi + ax_t) ** 2 + (ys_tgt - yi + ay_t) ** 2
+            loose2 = 1.0e-10 if dt1 == torch.float32 else self._BETA_TOL2
+            keep = (((xi - x0) ** 2 + (yi - y0) ** 2) <= (2.0 * sp * sp)) & (res2 <= loose2) \
+                & torch.isfinite(xi) & torch.isfinite(yi)
+            k_idx = torch.nonzero(keep, as_tuple=False).reshape(-1)
+            if k_idx.numel() == 0:
+                continue
+            kb = seed_box[k_idx].cpu().numpy()
+            kx = xi[k_idx].cpu().numpy()
+            ky = yi[k_idx].cpu().numpy()
+            by_box = [[] for _ in range(B)]
+            for j in range(len(kb)):
+                by_box[int(kb[j])].append((float(kx[j]), float(ky[j]), 0.0))
+            for bi in range(B):
+                if by_box[bi]:
+                    for (x, y, _m) in _merge_roots([by_box[bi]], sl[bi][4] / 10.0):
+                        reps.append((s0 + bi, x, y))
+        if not reps:
+            return
+        dt2 = self.dtype
+        rb = torch.tensor([r[0] for r in reps], device=dev)
+        xr = torch.tensor([r[1] for r in reps], device=dev, dtype=dt2)
+        yr = torch.tensor([r[2] for r in reps], device=dev, dtype=dt2)
+        cand_all = torch.tensor([b[0] for b in boxes], device=dev)
+        rep_cand = cand_all[rb]
+        lenses2, xs2, ys2 = self._gather_local_lenses(rep_cand, dt2, arr_t, legacy_tensors)
+        kap = g1 = g2 = None
+        for _ in range(3):
+            ax_t, ay_t, kap, g1, g2, _phi, _mi = self._sum_lensmodel(
+                ctx, lenses2, xr, yr, need_kg=True, need_phi=False)
+            pxx, pyy, pxy = kap + g1, kap - g1, g2
+            ff = xs2 - xr + ax_t
+            gg = ys2 - yr + ay_t
+            mm = (1.0 - pxx) * (1.0 - pyy) - pxy * pxy
+            xr = xr + ((1.0 - pyy) * ff + pxy * gg) / mm
+            yr = yr + ((1.0 - pxx) * gg + pxy * ff) / mm
+        ax_t, ay_t, kap, g1, g2, _phi, _mi = self._sum_lensmodel(
+            ctx, lenses2, xr, yr, need_kg=True, need_phi=False)
+        muinv = (1.0 - kap) ** 2 - (g1 * g1 + g2 * g2)
+        mag = 1.0 / (muinv + K.DEF_IMAG_CEIL)
+        res2 = (xs2 - xr + ax_t) ** 2 + (ys2 - yr + ay_t) ** 2
+        ok = (res2 <= self._BETA_TOL2) & torch.isfinite(mag)
+        ok_idx = torch.nonzero(ok, as_tuple=False).reshape(-1)
+        if ok_idx.numel() == 0:
+            return
+        oc = rep_cand[ok_idx].cpu().numpy()
+        ox = xr[ok_idx].cpu().numpy()
+        oy = yr[ok_idx].cpu().numpy()
+        om = mag[ok_idx].cpu().numpy()
+        r_dup2 = (2.0 * dp) ** 2
+        for j in range(len(oc)):
+            ims = images_list[int(oc[j])]
+            if ims is None:
+                continue
+            x, y, m = float(ox[j]), float(oy[j]), float(om[j])
+            if abs(m) > 1e4:
+                continue
+            # same-parity duplicates only (see _pm_secondaries): opposite parity = distinct image
+            if any((x - im[0]) ** 2 + (y - im[1]) ** 2 <= r_dup2 and im[2] * m > 0.0 for im in ims):
+                continue
+            ims.append((x, y, m))
+
     # -- in-loop micro-image protection (auto_check; plan §5a) ----------------
     # AUDIT_N x AUDIT_N uniform seeds per local box; two boxes per triggered
     # (candidate, image) pair: perturber +-20 theta and image +-max(3d, 5 theta)
@@ -695,6 +959,26 @@ class BatchedGPUObjective:
         ``ml_loss``. Untriggered candidates produce bit-identical losses.
         """
         obs, lc = self.obs, self.loss_cfg
+        # sub-grid secondaries of point masses (see _pm_secondaries): the
+        # finder's blind spot is the one place an optimizer can hide an image
+        try:
+            if any(n == "point" for n, _s in self._cache["opt_lenses"]) or \
+                    any(n == "point" for n, _p in self._cache["fixed_lenses"]) or \
+                    (legacy_tensors is not None):
+                self._pm_secondaries(images_list, arr_t=arr_t, legacy_tensors=legacy_tensors)
+        except Exception as exc:  # noqa: BLE001 -- never let the completion kill a generation
+            if not getattr(self, "_pmsec_warned", False):
+                self._pmsec_warned = True
+                print(f"  [warn] point-mass secondary completion failed "
+                      f"({type(exc).__name__}: {exc}); scoring the grid roots only.", flush=True)
+        # dense local root search around every compact perturber (see _zone_completion)
+        try:
+            self._zone_completion(arr, images_list, arr_t=arr_t, legacy_tensors=legacy_tensors)
+        except Exception as exc:  # noqa: BLE001
+            if not getattr(self, "_zone_warned", False):
+                self._zone_warned = True
+                print(f"  [warn] perturber-zone root completion failed "
+                      f"({type(exc).__name__}: {exc}); scoring without it.", flush=True)
 
         def _cand_scene(c, ims):
             # only the central-image rule needs the candidate's concrete lens
@@ -731,7 +1015,8 @@ class BatchedGPUObjective:
     def _losses_checked(self, arr, images_list, offset, loss_out,
                         arr_t, legacy_tensors):
         from ..micro_audit import (AUDIT_GATE_CHI2, audit_gate_chi2,
-                                   find_compact_perturbers, triggered)
+                                   find_compact_perturbers, protect_zones,
+                                   triggered)
         from .loss import ml_loss
         from .matching import assign_images, select_images
 
@@ -756,7 +1041,7 @@ class BatchedGPUObjective:
             # checked path — identical floats).
             scene = self.problem.make_scene(np.asarray(arr[:, c], dtype=float))
             perts = find_compact_perturbers(scene)
-            protect = [(p.x, p.y, p.r_trig_mas / 1000.0) for p in perts]
+            protect = protect_zones(perts, obs)
             lens_center = (scene_lens_center(scene)
                            if lc.center_image_ignore else None)
             sel = select_images(ims, obs.n, allow_partial=allow_partial,
