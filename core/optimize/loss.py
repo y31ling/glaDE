@@ -12,6 +12,13 @@ through :mod:`core.optimize.costfn` with the same per-image inputs (plus the
 matched positions / observed table for the per-image building blocks). When
 no block is present — or the block IS the historical formula — the native
 numpy path below runs, bit-identical to every earlier release.
+
+``mag_type = 'ratio'`` (an observation key): ``obs_magnifications_list`` holds
+flux ratios instead of magnifications. One normalisation shared by all matched
+images is then solved in closed form per candidate (:func:`flux_norm`, glafic's
+``chi2_usemag 0``) and every magnification comparison -- ``chi2_mag``, the
+trend prior, the building blocks of a ``Loss`` block -- uses ``N * mu`` in
+place of ``mu``. The default ``'abs'`` leaves every path untouched.
 """
 from __future__ import annotations
 
@@ -23,6 +30,46 @@ import numpy as np
 from ..format import schema
 from ..format.config import GladeConfig
 from ..format.values import Bounds, CodeBlock, Fixed, SharedBounds
+
+
+#: An observational error at or above this means "not a constraint" -- what a
+#: glafic file writes as a sigma of 0 (core.translate.convert.UNUSED_SIGMA).
+UNUSED_ERR = 1.0e29
+
+
+def flux_norm(pred_mag, obs_mag, obs_mag_err) -> float:
+    """The free flux normalisation of ``mag_type = 'ratio'``.
+
+    Observed flux ratios ``f`` (any common scale) are compared with ``N * |mu|``
+    where ``N`` minimises ``sum(((N * |mu| - |f|) / sigma) ** 2)`` over the rows
+    given -- the candidate's MATCHED images -- with a usable error::
+
+        N = sum(w |f| |mu|) / sum(w mu**2),    w = 1 / sigma**2
+
+    Exactly glafic's ``chi2_usemag 0`` (and the block the glafic importer
+    used to write). The chi2 it leaves is invariant under a common rescaling
+    of the ratios and their errors, so only the ratios matter. ``0.0`` when
+    nothing fixes the scale (no usable error, or every ``mu`` is 0).
+    """
+    mu = np.abs(np.asarray(pred_mag, dtype=float))
+    flux = np.abs(np.asarray(obs_mag, dtype=float))
+    err = np.asarray(obs_mag_err, dtype=float)
+    use = err < UNUSED_ERR
+    w = 1.0 / err[use] ** 2
+    mu = mu[use]
+    den = np.sum(w * mu * mu)
+    return float(np.sum(w * flux[use] * mu) / den) if den > 0 else 0.0
+
+
+def ratio_reference(obs_mag, tol: float = 1.0e-9) -> Optional[int]:
+    """Index of the reference image of a flux-ratio list -- the first entry
+    whose absolute value is 1 -- or ``None`` when no image is the unit.
+
+    The free normalisation makes the fit independent of which image carries
+    the 1, so this only labels the data (validation, run log, figure)."""
+    f = np.abs(np.asarray(obs_mag, dtype=float))
+    hit = np.flatnonzero(np.abs(f - 1.0) <= tol)
+    return int(hit[0]) if hit.size else None
 
 
 def _block_from_algorithm(a: dict, mode: str, cfg_origin: Optional[str]
@@ -157,6 +204,15 @@ class LossConfig:
     # (parity-sensitive) comparison. Identical whenever the matched signs
     # agree: ||a|-|b|| == |a-b| for same-sign a, b.
     abs_mag: bool = True
+    # mag_type : what the observed "magnifications" are (the obs key
+    # ``mag_type``). 'abs' = magnifications mu, compared with the model's mu
+    # as they are. 'ratio' = flux ratios: every candidate gets one free
+    # normalisation N (flux_norm) and N * mu is compared instead, on every
+    # rail and inside Loss blocks. Kept OUT of repr: the DE-autosave and MCMC
+    # checkpoint fingerprints hash repr(loss_cfg), which must not change for
+    # a run written before this field existed (the key itself is hashed with
+    # cfg.obs, so switching abs <-> ratio is still a different search).
+    mag_type: str = field(default="abs", repr=False)
     # mag_trend_coef : one-sided magnification-trend prior for macro-only fits
     # (V0.7.2). Substructure near an image generically ADDS |mu|, so a model
     # that deliberately omits it should UNDER-predict: each matched image
@@ -255,6 +311,10 @@ class LossConfig:
             penalty_pl=float(a.get("LOSS_PENALTY_PL", 10000.0)),
             missing_img_penalty=float(a.get("missing_img_penalty", 0.0)),
             abs_mag=bool(a.get("abs_mag", True)),
+            # an invalid value is an ERROR in the validator; fall back here so
+            # that building the config for the report never raises
+            mag_type=schema.normalize_mag_type(
+                (getattr(cfg, "obs", None) or {}).get("mag_type")) or "abs",
             mag_trend_coef=float(a.get("mag_trend_coef", 0.0)),
             center_image_ignore=bool(a.get("center_image_ignore", True)),
             ignore_center_mag=float(a.get("ignore_center_mag", 0.1)),
@@ -408,8 +468,13 @@ def ml_loss(delta_pos_mas: np.ndarray,
     sigma = np.asarray(obs_pos_sigma_mas, dtype=float)
 
     chi2_pos = float(np.sum((delta / sigma) ** 2))
-    pred = np.asarray(pred_mag, dtype=float)
+    # the model magnifications as they are compared with the data: mu itself,
+    # or N * mu when the data are flux ratios (still signed at this point)
+    pred_cmp = np.asarray(pred_mag, dtype=float)
     obs_m = np.asarray(obs_mag, dtype=float)
+    if getattr(cfg, "mag_type", "abs") == "ratio":
+        pred_cmp = pred_cmp * flux_norm(pred_cmp, obs_m, obs_mag_err)
+    pred = pred_cmp
     if cfg.abs_mag:
         # parity-insensitive: |mu| only (obs 30 vs model -29 -> 1, not 59)
         pred = np.abs(pred)
@@ -422,7 +487,7 @@ def ml_loss(delta_pos_mas: np.ndarray,
     # from the RAW (signed) inputs so it is independent of abs_mag
     trend = 0.0
     if cfg.mag_trend_coef > 0.0:
-        excess = (np.abs(np.asarray(pred_mag, dtype=float))
+        excess = (np.abs(pred_cmp)
                   - np.abs(np.asarray(obs_mag, dtype=float)))
         trend = cfg.mag_trend_coef * float(np.sum(np.maximum(0.0, excess)))
 

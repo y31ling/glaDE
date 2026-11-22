@@ -1015,8 +1015,8 @@ class BatchedGPUObjective:
     def _losses_checked(self, arr, images_list, offset, loss_out,
                         arr_t, legacy_tensors):
         from ..micro_audit import (AUDIT_GATE_CHI2, audit_gate_chi2,
-                                   find_compact_perturbers, protect_zones,
-                                   triggered)
+                                   find_compact_perturbers, optimistic_mags,
+                                   protect_zones, triggered)
         from .loss import ml_loss
         from .matching import assign_images, select_images
 
@@ -1083,6 +1083,7 @@ class BatchedGPUObjective:
             # deficit only the blend can erase (obs-boosted flux anomalies,
             # the primary substructure use case).
             if self._audit_gates:
+                mag_type = getattr(lc, "mag_type", "abs")
                 if self._cache.get("auto_check_strict", False):
                     # auto_check = 2 (V0.7.3): strict gates on the ACTUAL
                     # values — audit only a would-be record breaker whose
@@ -1093,8 +1094,28 @@ class BatchedGPUObjective:
                     # at the cost of not rescuing obs-boosted blends in-loop
                     # (the report layer still audits the winner).
                     if (base >= best_prev
-                            or audit_gate_chi2(delta, mmag, obs, oidx)
+                            or audit_gate_chi2(delta, mmag, obs, oidx, mag_type)
                             > AUDIT_GATE_CHI2):
+                        loss_out[offset + c] = base
+                        continue
+                elif mag_type == "ratio":
+                    # flux ratios: the free normalisation ties every image
+                    # together, so neither bound has a closed-form relief --
+                    # score the candidate with the triggered rows at their
+                    # best case (micro_audit.optimistic_mags)
+                    mm_opt = optimistic_mags(
+                        mmag, obs.magnifications[oidx], obs.mag_errors[oidx],
+                        [i for i, _t in trigs], "ratio")
+                    gate_opt = audit_gate_chi2(delta, mm_opt, obs, oidx,
+                                               "ratio")
+                    opt_bound = float(
+                        ml_loss(delta, mm_opt, obs.magnifications[oidx],
+                                obs.mag_errors[oidx],
+                                obs.pos_sigma_mas[oidx], lc,
+                                pred_pos=mpos, obs=obs, obs_idx=oidx,
+                                scene=scene)
+                        + (obs.n - n_pred) * lc.missing_img_penalty)
+                    if opt_bound > best_prev or gate_opt > AUDIT_GATE_CHI2:
                         loss_out[offset + c] = base
                         continue
                 else:

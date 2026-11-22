@@ -473,6 +473,212 @@ def test_batched_audit_gates_strict():
     assert obj2._calls
 
 
+# --- mag_type = 'ratio': the gates in the flux-ratio convention --------------
+
+def _ratio_obs() -> ObsData:
+    """The same four images, with flux ratios instead of magnifications:
+    exactly the ratios of the synthetic images' |mu| (20 : 15 : 8 : 9)."""
+    o = _obs()
+    return ObsData(positions=o.positions,
+                   magnifications=np.array([1.0, 0.75, 0.40, 0.45]),
+                   mag_errors=np.full(4, 0.02),
+                   pos_sigma_mas=o.pos_sigma_mas, center_offset=o.center_offset)
+
+
+def test_audit_gate_chi2_ratio_convention():
+    """With flux ratios the gate must use the free-normalisation chi2:
+    scoring ratios against |mu| puts every candidate at ~1e6 and switches the
+    in-loop audit off."""
+    from core.optimize.loss import flux_norm
+    obs = _ratio_obs()
+    oidx = np.arange(4)
+    mm = np.array([20.0, -15.0, 8.0, 9.0])                # the exact ratios
+    assert ma.audit_gate_chi2(np.zeros(4), mm, obs, oidx, "ratio") < 1e-18
+    assert ma.audit_gate_chi2(np.zeros(4), mm, obs, oidx) > 1.0e5   # 'abs'
+    # a real misfit, against the closed form
+    off = np.array([20.0, -15.0, 8.0, 13.0])
+    n = flux_norm(off, obs.magnifications, obs.mag_errors)
+    exp = float(np.sum(((n * np.abs(off) - obs.magnifications)
+                        / obs.mag_errors) ** 2))
+    v = ma.audit_gate_chi2(np.zeros(4), off, obs, oidx, "ratio")
+    assert abs(v - exp) < 1e-9 * exp and exp > 10.0, (v, exp)
+    # positions add chi2_pos with weight 1, no penalty (the fixed convention)
+    v2 = ma.audit_gate_chi2(obs.pos_sigma_mas.copy(), off, obs, oidx, "ratio")
+    assert abs(v2 - (exp + 4.0)) < 1e-9 * exp
+
+
+def test_optimistic_mags_is_a_true_lower_bound():
+    """'ratio': triggered rows go onto the line through the untriggered ones.
+    Refitting everything returns that same normalisation, the triggered terms
+    vanish, and no Sigma|mu| substitution can score lower."""
+    from core.optimize.loss import flux_norm
+    rng = np.random.default_rng(3)
+    for _ in range(40):
+        n = int(rng.integers(3, 6))
+        mu = rng.choice([-1.0, 1.0], n) * rng.uniform(2.0, 40.0, n)
+        f = rng.uniform(0.1, 1.0, n)
+        e = rng.uniform(0.02, 0.08, n)
+        k = int(rng.integers(1, n))                       # >= 1 untriggered row
+        trig = rng.choice(n, size=k, replace=False)
+        rest = np.setdiff1d(np.arange(n), trig)
+        opt = ma.optimistic_mags(mu, f, e, trig, "ratio")
+        n_u = flux_norm(mu[rest], f[rest], e[rest])
+        assert np.array_equal(opt[rest], mu[rest])        # untouched
+        assert abs(flux_norm(opt, f, e) - n_u) < 1e-12 * n_u
+        chi = float(np.sum(((flux_norm(opt, f, e) * np.abs(opt) - f) / e) ** 2))
+        chi_u = float(np.sum(((n_u * np.abs(mu[rest]) - f[rest]) / e[rest]) ** 2))
+        assert abs(chi - chi_u) < 1e-9 * max(chi_u, 1.0), (chi, chi_u)
+        for _t in range(25):                              # any blend: |mu| only grows
+            x = mu.copy()
+            x[trig] = np.abs(x[trig]) * rng.uniform(1.0, 60.0, k)
+            audited = float(np.sum(((flux_norm(x, f, e) * np.abs(x) - f) / e) ** 2))
+            assert audited >= chi_u * (1.0 - 1e-12), (audited, chi_u)
+    # every row triggered: nothing fixes the scale -> the observed ratios
+    mu = np.array([20.0, -15.0, 8.0])
+    f = np.array([1.0, -0.7, 0.4])
+    e = np.full(3, 0.05)
+    assert np.array_equal(ma.optimistic_mags(mu, f, e, [0, 1, 2], "ratio"), f)
+    # 'abs' (and no trigger) keep the historical behaviour: pred := obs
+    assert np.array_equal(ma.optimistic_mags(mu, f, e, [1]), [20.0, -0.7, 8.0])
+    assert np.array_equal(ma.optimistic_mags(mu, f, e, [], "ratio"), mu)
+
+
+def test_ratio_gates_cpu():
+    """checked_point_source_loss under mag_type = 'ratio': a candidate that
+    fits the ratios is audited (it never was while the gate read the ratios as
+    |mu|), a hopeless one is skipped, and the optimistic bound still rescues
+    a deficit that sits on the triggered image."""
+    from core.optimize.objective import point_source_loss
+    obs = _ratio_obs()
+    lc = LossConfig(mag_type="ratio")
+    imgs = _synthetic_images()                            # ratios exact, delta 0
+
+    scene4 = _gate_scene(imgs[3][0], imgs[3][1])          # perturber on image 4
+
+    def solver4(sc, box):
+        ix, iy = imgs[3][0], imgs[3][1]
+        return [(ix, iy, 9.0), (ix + 1e-3, iy, 16.0)]
+
+    plain = point_source_loss(imgs, obs, lc)
+    assert plain < 1e-12
+    for gate in (False, True, 2):
+        v = ma.checked_point_source_loss(imgs, obs, lc, scene4, solver4,
+                                         apply_loss_gate=gate)
+        assert v > 1.0, (gate, v)                         # audited: 9 -> 25
+    # the same data read as magnifications: gate chi2 ~ 1e6, never audited
+    abs_lc = LossConfig()
+    assert (ma.checked_point_source_loss(imgs, obs, abs_lc, scene4, _no_solver,
+                                         apply_loss_gate=True)
+            == point_source_loss(imgs, obs, abs_lc))
+
+    # a misfit on the UNTRIGGERED images 1+2: no relief, skipped unaudited
+    bad = [(imgs[0][0], imgs[0][1], 5.0),
+           (imgs[1][0], imgs[1][1], 2.0)] + imgs[2:]
+    for gate in (True, 2):
+        assert (ma.checked_point_source_loss(bad, obs, lc, scene4, _no_solver,
+                                             apply_loss_gate=gate)
+                == point_source_loss(bad, obs, lc))
+
+    # a deficit ON the triggered image 1 (|mu| 5 instead of 20): the actual
+    # ratio chi2 is ~1300, but erased it leaves the other three exact -> the
+    # optimistic gate audits, the strict one does not
+    bad1 = [(imgs[0][0], imgs[0][1], 5.0)] + imgs[1:]
+    scene1 = _gate_scene(imgs[0][0], imgs[0][1])
+    oidx = np.arange(4)
+    mm1 = np.array([5.0, -15.0, 8.0, 9.0])
+    assert ma.audit_gate_chi2(np.zeros(4), mm1, obs, oidx, "ratio") > ma.AUDIT_GATE_CHI2
+    assert ma.audit_gate_chi2(
+        np.zeros(4), ma.optimistic_mags(mm1, obs.magnifications, obs.mag_errors,
+                                        [0], "ratio"), obs, oidx, "ratio") < 1e-12
+
+    def solver1(sc, box):
+        ix, iy = imgs[0][0], imgs[0][1]
+        return [(ix, iy, 5.0), (ix + 1e-3, iy, -15.0)]    # the blend: 20
+
+    plain1 = point_source_loss(bad1, obs, lc)
+    audited = ma.checked_point_source_loss(bad1, obs, lc, scene1, solver1,
+                                           apply_loss_gate=True)
+    strict = ma.checked_point_source_loss(bad1, obs, lc, scene1, solver1,
+                                          apply_loss_gate=2)
+    assert plain1 > 1000.0 and audited < 1e-12, (plain1, audited)
+    assert strict == plain1
+
+
+def test_ratio_gates_batched():
+    """The same three cases on the batched path (stubbed local solve), plus
+    gate 1 against the previous generation's best."""
+    from core.optimize.batched import BatchedGPUObjective
+    from core.optimize.objective import point_source_loss
+
+    obs = _ratio_obs()
+    lc = LossConfig(mag_type="ratio")
+    imgs = _synthetic_images()
+    bad = [(imgs[0][0], imgs[0][1], 5.0),
+           (imgs[1][0], imgs[1][1], 2.0)] + imgs[2:]
+    bad1 = [(imgs[0][0], imgs[0][1], 5.0)] + imgs[1:]
+
+    class _StubProblem:
+        def __init__(self, scene):
+            self._scene = scene
+
+        def make_scene(self, cand):
+            return self._scene
+
+    def _obj(scene, loss_cfg=lc, strict=False):
+        obj = BatchedGPUObjective(_StubProblem(scene), obs, loss_cfg)
+        obj._cache = {"auto_check": True, "auto_check_strict": strict}
+        obj._calls = []
+        obj._flat_local_solve = (
+            lambda pend, pairs, arr_t, legacy_tensors:
+            obj._calls.append(len(pairs)))
+        return obj
+
+    arr = np.zeros((1, 1))
+    loss = np.empty(1)
+    scene4 = _gate_scene(imgs[3][0], imgs[3][1])
+    scene1 = _gate_scene(imgs[0][0], imgs[0][1])
+
+    for strict in (False, True):
+        # a candidate that fits the ratios reaches the micro-solve ...
+        obj = _obj(scene4, strict=strict)
+        obj._losses_for_chunk(arr, [imgs], 0, loss)
+        assert obj._calls, strict
+        assert not getattr(obj, "_audit_warned", False)
+        # ... a misfit on the untriggered images does not
+        obj = _obj(scene4, strict=strict)
+        obj._losses_for_chunk(arr, [bad], 0, loss)
+        assert not obj._calls, strict
+        assert loss[0] == point_source_loss(bad, obs, lc)
+        assert not getattr(obj, "_audit_warned", False)
+
+    # read as magnifications the same data never reached it (gate chi2 ~ 1e6)
+    obj = _obj(scene4, loss_cfg=LossConfig())
+    obj._losses_for_chunk(arr, [imgs], 0, loss)
+    assert not obj._calls
+
+    # a deficit on the triggered image: audited optimistically -- also against
+    # a previous-generation best of 10 (plain loss ~1300, bound ~0) -- but
+    # skipped by the strict gates
+    obj = _obj(scene1)
+    obj._losses_for_chunk(arr, [bad1], 0, loss)
+    assert obj._calls
+    obj._calls.clear()
+    obj._gate_best = 10.0
+    obj._losses_for_chunk(arr, [bad1], 0, loss)
+    assert obj._calls
+    assert not getattr(obj, "_audit_warned", False)
+    obj = _obj(scene1, strict=True)
+    obj._losses_for_chunk(arr, [bad1], 0, loss)
+    assert not obj._calls
+    assert loss[0] == point_source_loss(bad1, obs, lc)
+    # gate 1 without relief: the exact candidate (loss 0) cannot beat a
+    # previous best of -1
+    obj = _obj(scene4)
+    obj._gate_best = -1.0
+    obj._losses_for_chunk(arr, [imgs], 0, loss)
+    assert not obj._calls
+
+
 def test_auto_check_mode_mapping():
     """The shared auto_check -> mode mapping every rail plumbs through."""
     import core.micro_audit as ma

@@ -38,7 +38,7 @@ _COPY_KEYS = (
     "source_z", "lens_z",
     "obs_positions_mas_list", "obs_magnifications_list",
     "obs_mag_errors_list", "obs_pos_sigma_mas_list",
-    "center_offset_x", "center_offset_y", "obs_x_flip",
+    "center_offset_x", "center_offset_y", "obs_x_flip", "mag_type",
     "LOSS_COEF_A", "LOSS_COEF_B", "LOSS_PENALTY_PL", "missing_img_penalty",
     "gpu_precision", "abs_mag",
     "center_image_ignore", "ignore_center_mag", "ignore_global_mag",
@@ -157,6 +157,10 @@ def build(run_dir: str, orig_path: str, auto_check: bool, out_path: str,
         f"center_offset_x = {blk.get('center_offset_x','0')}",
         f"center_offset_y = {blk.get('center_offset_y','0')}",
         f"obs_x_flip = {blk.get('obs_x_flip','False')}",
+    ]
+    if "mag_type" in blk:            # flux ratios stay flux ratios
+        lines.append(f"mag_type = {blk['mag_type']}")
+    lines += [
         "",
         "# --- best-fit model, every parameter pinned ---",
     ]

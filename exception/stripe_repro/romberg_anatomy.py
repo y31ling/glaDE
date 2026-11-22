@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Numerical anatomy of the |o| stripe: bit-exact replication of glafic's
 Sersic elliptical-density J integral + GSL's adaptive Romberg, used to
-generate every number in manual/Romberg_JHK_Investigation §2.4.1-2.4.3.
+generate every number in exception/legacymanual/Romberg_JHK_Investigation
+§2.4.1-2.4.3.
 
 What it replicates (glafic 2.1.14, GLADE-bundled):
   mass.c  kapgam_sers   dimensionless coords bx,by = rotated/(re*bn^-n/sqrt(q))

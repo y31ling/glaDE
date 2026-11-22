@@ -8,11 +8,15 @@ V0.8.3
   FindImage 里选 .input；带不过来的内容会逐条列出。
 - 带紧凑子结构（点质量、King、NFW 等）的 GPU 拟合会主动搜出子结构自己造成的暗像：
   够亮的算作真实的像，够暗的不再被误判成多余的像。
+- 重写了用户手册（manual/），使其更加清晰易懂。
+- 现在可以用流量比（flux ratio）进行优化：在观测数据里写 mag_type = 'ratio'。
 - 修复：打包的 glafic 的 Python 接口读不了延展源掩膜；Glafic 轨道遇到没有 quit 的
   输入文件会卡住。
 - 注意：{v, v} 这种零宽范围现在直接报错（它既不是锁定也不是范围），旧版从 glafic
   转换出的文件请重新转换一次；带紧凑子结构的 GPU 拟合，损失值与 V0.8.2 不能直接
-  比较；更新请用 bash update.sh，它会重编 glafic。
+  比较；Glafic（amoeba）轨道和导出的 glafic 文件现在把放大率按放大率本身计分
+  （此前被 glafic 当作相对流量），χ² 与此前的结果不能直接比较；更新请用
+  bash update.sh，它会重编 glafic。
 
 
 V0.8.2

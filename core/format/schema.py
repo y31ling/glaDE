@@ -373,7 +373,28 @@ OBS_ARRAY_KEYS = (
     "obs_mag_errors_list",
     "obs_pos_sigma_mas_list",
 )
-OBS_OTHER_KEYS = ("center_offset_x", "center_offset_y", "obs_x_flip")
+OBS_OTHER_KEYS = ("center_offset_x", "center_offset_y", "obs_x_flip",
+                  # mag_type: what obs_magnifications_list / obs_mag_errors_list
+                  # hold. 'abs' (default; also the meaning of an absent key) =
+                  # magnifications mu; 'ratio' = flux ratios / relative fluxes,
+                  # fitted with one free normalisation per candidate (glafic's
+                  # chi2_usemag 0). Deliberately NOT in format.defaults.DEFAULTS:
+                  # a materialised default would enter cfg.obs and with it the
+                  # checkpoint fingerprint of every existing run directory.
+                  "mag_type")
+MAG_TYPES = ("abs", "ratio")
+
+
+def normalize_mag_type(value) -> "str | None":
+    """The canonical ``mag_type`` for a .dat value: ``'abs'`` for an absent
+    key, the lower-cased name for a valid string, ``None`` for anything else
+    (the validator reports that as ``bad_mag_type``)."""
+    if value is None:
+        return "abs"
+    if isinstance(value, str) and value.strip().lower() in MAG_TYPES:
+        return value.strip().lower()
+    return None
+
 
 # ---- extended-source observation keys (CPU extend mode) --------------------
 # File-path scalars (strings). extended_file is the observed FITS image fitted
@@ -499,6 +520,7 @@ SCALAR_ALIASES = {"lambda": "lambda_cosmo",
                   "CENTER_IMAGE_IGNORE": "center_image_ignore",
                   "IGNORE_CENTER_MAG": "ignore_center_mag",
                   "IGNORE_GLOBAL_MAG": "ignore_global_mag",
+                  "MAG_TYPE": "mag_type",
                   "GPU_PRECISION": "gpu_precision",
                   "CHUNK_SIZE": "chunk_size",
                   "gpu_chunk": "chunk_size",

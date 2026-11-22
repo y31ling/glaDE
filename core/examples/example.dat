@@ -1,0 +1,47 @@
+# Constants
+omega        = 0.3            # Omega_m
+lambda_cosmo = 0.7            # Omega_Lambda
+weos         = -1.0           # w
+hubble       = 0.7            # H0 / 100
+xmin, ymin   = -2.5, -2.5     # arcsec
+xmax, ymax   =  2.5,  2.5     # arcsec
+pix_ext      = 0.01           # arcsec
+pix_poi      = 0.2            # arcsec
+maxlev       = 5
+
+# Image data
+source_z = 2.0
+lens_z   = 0.5
+source_x = {-0.3, 0.3}        # arcsec
+source_y = {-0.3, 0.3}        # arcsec
+obs_positions_mas_list  = [[ 434.85, -938.48], [-1038.57, -373.85],
+                           [-1015.85, 298.83], [  783.32, 1050.94]]    # mas
+obs_magnifications_list = [-3.11, 11.53, -9.94, 7.34]
+obs_mag_errors_list     = [ 0.30,  1.20,  1.00, 0.70]
+obs_pos_sigma_mas_list  = [1.0, 1.0, 1.0, 1.0]                         # mas
+center_offset_x = 0.0         # arcsec
+center_offset_y = 0.0         # arcsec
+obs_x_flip      = False
+
+# Lens data
+lens_x = {-0.1, 0.1}          # arcsec, shared by sie1 and pert1
+lens_y = {-0.1, 0.1}
+'sie1':   (1l, 'sie',   lens_z, {150, 350}, lens_x, lens_y, {0.0, 0.6}, {0, 180}, 0.0)
+'pert1':  (2l, 'pert',  lens_z, source_z, lens_x, lens_y, {1e-3, 0.3}, {0, 180}, 0.0, 0.0)
+'point1': (3s, 'point', lens_z, {1e6, 1e9},
+           {img4_x - 0.15, img4_x + 0.15}, {img4_y - 0.15, img4_y + 0.15})
+
+# Optimization
+OPTIMIZER           = 'jSO'
+JSO_MAXEVALS        = 60000
+JSO_SEED            = 42
+JSO_WORKERS         = 4
+ignore_global_mag   = 0.05
+missing_img_penalty = 1e6
+glafic_verified     = True
+Draw_Graph          = 0
+
+# Loss Function
+######
+Loss = chi2_pos + chi2_mag
+######

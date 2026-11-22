@@ -416,6 +416,40 @@ def test_fingerprint_covers_observations_and_fixed_values():
         assert fp(TEST_CFG + extra) == base, f"{extra.strip()} changed the fingerprint"
 
 
+def test_mag_type_fingerprints():
+    """mag_type (V0.8.4) must not disturb a run written before it existed --
+    the key has no materialised default and stays out of repr(loss_cfg) --
+    while switching to flux ratios is a different search / distribution."""
+    from core.mcmc.runner import _target_fingerprint
+    from core.optimize.checkpoint import config_fingerprint
+    from core.optimize.loss import LossConfig
+    from core.optimize.problem import OptProblem
+
+    def fps(text):
+        cfg, issues = lint_text(text, backend="cpu", with_defaults=True)
+        assert not any(i.is_error for i in issues), [str(i) for i in issues]
+        problem, lc = OptProblem(cfg), LossConfig.from_cfg(cfg)
+        return (config_fingerprint(problem, "cpu", lc, "DE"),
+                _target_fingerprint(problem, "cpu", lc),
+                _target_fingerprint(problem, "cpu", lc, legacy=True),
+                repr(lc), sorted(cfg.obs))
+
+    base = fps(TEST_CFG)
+    # neither input of the hashes knows the key when the .dat does not: no
+    # default lands in cfg.obs and repr(loss_cfg) has no such field (the
+    # hashes themselves depend on the workspace's active cost-function preset,
+    # so they are compared, not pinned)
+    assert "mag_type" not in base[3] and "mag_type" not in base[4]
+
+    ratio = fps(TEST_CFG + "mag_type = 'ratio'\n")
+    for k, what in enumerate(("DE autosave", "MCMC chain", "legacy MCMC chain")):
+        assert ratio[k] != base[k], f"mag_type = 'ratio' kept the {what} fingerprint"
+    assert ratio[3] == base[3]                 # repr(loss_cfg) is not the carrier
+    # the legacy MCMC hash ignores cfg.obs: spelling out the default keeps a
+    # pre-V0.8.2 chain resumable, flux ratios do not
+    assert fps(TEST_CFG + "mag_type = 'abs'\n")[2] == base[2]
+
+
 def test_early_stopped_de_continues_only_when_the_criterion_is_relaxed():
     d = _tmp()
     try:

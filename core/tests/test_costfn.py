@@ -163,6 +163,55 @@ def test_legacy_preset_is_bit_identical_to_native():
     assert not costfn.is_legacy_source(costfn.SIMPLE_POINT_SOURCE)
 
 
+def test_legacy_preset_is_bit_identical_to_native_for_flux_ratios():
+    """mag_type = 'ratio': the block path's chi2_mag / mag_trend use the same
+    normalised fluxes as the native formula, full and partial matches alike."""
+    rng = np.random.default_rng(1)
+    for trial in range(40):
+        n = int(rng.integers(2, 7))
+        obs = _obs(n, seed=trial)
+        idx, pred_pos, delta, pred_mag = _matched(obs, seed=100 + trial)
+        kw = dict(coef_a=rng.uniform(0, 5), coef_b=rng.uniform(0, 3),
+                  penalty_pl=float(rng.choice([0.0, 10.0, 1e4])),
+                  abs_mag=bool(trial % 2),
+                  mag_trend_coef=float(rng.choice([0.0, 0.7])),
+                  mag_type="ratio")
+        args = (delta, pred_mag, obs.magnifications[idx], obs.mag_errors[idx],
+                obs.pos_sigma_mas[idx])
+        native = ml_loss(*args, LossConfig(**kw))
+        via_block = ml_loss(*args, LossConfig(
+            **kw, loss_block=CodeBlock(source=costfn.LEGACY_POINT_SOURCE,
+                                       name="Loss")),
+            pred_pos=pred_pos, obs=obs, obs_idx=idx)
+        assert native == via_block, (trial, native, via_block)
+        # ... and it is a different number from the 'abs' reading
+        kw["mag_type"] = "abs"
+        assert ml_loss(*args, LossConfig(**kw)) != native or kw["coef_b"] == 0.0
+
+
+def test_mag_type_variables_are_catalogued():
+    names = {v["name"] for v in costfn.variable_names("point", 4)}
+    assert {"mag_type", "mag_norm"} <= names
+    assert not {"mag_type", "mag_norm"} & {v["name"] for v in
+                                           costfn.variable_names("extend")}
+    for lang in ("en", "zh"):
+        hdr = costfn.header_text("point", 4, lang)
+        assert "mag_type" in hdr and "mag_norm" in hdr
+    # a block may branch on the key; the dry run (abs data) accepts both names
+    blk = CodeBlock(source=("Loss = chi2_pos + chi2_mag\n"
+                            "if mag_type == 'ratio':\n"
+                            "    Loss += 0.0 * mag_norm\n"), name="Loss")
+    assert costfn.dry_run(blk) > 0.0
+    env = costfn.point_env(LossConfig(), np.zeros(2), np.array([4.0, -2.0]),
+                           np.array([2.0, 1.0]), np.ones(2), np.ones(2))
+    assert env["mag_type"] == "abs" and env["mag_norm"] == 1.0
+    env = costfn.point_env(LossConfig(mag_type="ratio"), np.zeros(2),
+                           np.array([4.0, -2.0]), np.array([2.0, 1.0]),
+                           np.ones(2), np.ones(2))
+    assert env["mag_type"] == "ratio" and env["mag_norm"] == 0.5
+    assert env["chi2_mag"] == 0.0 and list(env["pred_mag"]) == [4.0, -2.0]
+
+
 def test_per_image_variables_and_partial_matching():
     obs = _obs(4)
     idx, pred_pos, delta, pred_mag = _matched(obs, n_pred=3)     # image 4 unmatched

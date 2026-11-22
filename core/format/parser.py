@@ -547,6 +547,11 @@ def _parse_assignment(stmt: str, eq: int, lineno: int, path: str | None,
                 f"(img1_x, obs_positions_mas_list[...], ...) are only allowed "
                 f"inside component (...) tuples, not scalar assignments",
                 lineno, path)
+        if (isinstance(val, Ref)
+                and schema.SCALAR_ALIASES.get(name, name) == "mag_type"):
+            raise GladeSyntaxError(
+                f"'{name}' takes a quoted string: write {name} = '{val.name}' "
+                f"(allowed: 'abs', 'ratio')", lineno, path)
         if isinstance(val, Ref):
             # the parser is file-local: the name may simply not be a numeric
             # scalar defined ABOVE in this file (e.g. a {lo, hi} variable,

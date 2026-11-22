@@ -627,6 +627,12 @@ def render_glafic_input(model: GlaficModel, command: bool = True) -> str:
             out.append(f"{k:<10}{p[k]}")
     if model.hvary:
         out.append(f"{'hvary':<10}{int(model.hvary)}")
+    # secondary parameters (chi2_usemag, ...): glafic reads them as plain
+    # `key value` lines ahead of `startup`
+    for k, v in model.secondary.items():
+        if isinstance(v, float) and v.is_integer():
+            v = int(v)
+        out.append(f"{k:<14} {v}")
     out.append("")
 
     npoint = 1 if model.source_z is not None else 0
@@ -691,17 +697,21 @@ def render_glafic_point_constraint(obs: GlaficObs,
     standalone file glafic loads with ``readobs_point`` for ``optimize``: a
     header ``id n zs zserr`` then one row of exactly eight columns per image
     (``x y flux sigma_pos sigma_flux td sigma_td parity``). Positions are shifted
-    by ``-center_offset`` into glafic's lens frame, and the (possibly signed)
-    magnification becomes ``flux=|mu|`` with the sign carried in ``parity``.
+    by ``-center_offset`` into glafic's lens frame and the flux column is
+    ``|value|``. The parity column is the image's own flag (the sixth entry of
+    its tuple; ``0`` = any parity): the caller decides whether a sign is a
+    parity constraint -- deriving it from the sign here made glafic reject
+    every model (chi2 1e30) for data that are simply all positive. Flux and
+    its error are written with full precision: under ``chi2_usemag 0`` they
+    may be on any scale, and a rounded-to-zero error means "unused" to glafic.
     """
     cox, coy = center_offset
     out = ["# GLADE point-source constraints for glafic optimize (readobs_point)",
            "# columns: x  y  flux  sigma_pos  sigma_flux  td  sigma_td  parity",
            f"1 {len(obs.images)} {obs.zs:.6f} 0.0"]
-    for (x, y, mag, spos, smag, _flag) in obs.images:
-        parity = -1 if mag < 0 else (1 if mag > 0 else 0)
-        out.append(f"  {x - cox:12.6f} {y - coy:12.6f} {abs(mag):12.5f} "
-                   f"{spos:10.6f} {abs(smag):8.5f} 0.000000 0.000000 {parity}")
+    for (x, y, mag, spos, smag, flag) in obs.images:
+        out.append(f"  {x - cox:12.6f} {y - coy:12.6f} {abs(mag):.10g} "
+                   f"{spos:10.6f} {abs(smag):.10g} 0.000000 0.000000 {int(flag)}")
     return "\n".join(out) + "\n"
 
 

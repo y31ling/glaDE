@@ -438,6 +438,12 @@ def _target_fingerprint(problem: OptProblem, backend: str, loss_cfg,
              repr(sorted(getattr(cfg, "cosmology", {}).items())),
              repr(sorted(getattr(cfg, "redshifts", {}).items())),
              repr(loss_cfg)]
+    # mag_type is an observation key (not hashed by the legacy form below)
+    # and is kept out of repr(loss_cfg), so name it here: a chain sampled
+    # against magnifications must never be continued against flux ratios.
+    # Nothing is added for the default, so existing chains keep their hash.
+    if getattr(loss_cfg, "mag_type", "abs") != "abs":
+        parts.append(f"mag_type={loss_cfg.mag_type}")
     if not legacy:
         parts += [repr(sorted(getattr(cfg, "obs", {}).items())),
                   repr(sorted(getattr(cfg, "source", {}).items()))]

@@ -60,7 +60,7 @@ Multiple assignments to the **same name within one file** is an error.
 * **Observation** (the four arrays are *hard-required* for a run):
   `obs_positions_mas_list`, `obs_magnifications_list`, `obs_mag_errors_list`,
   `obs_pos_sigma_mas_list`, plus `center_offset_x`, `center_offset_y`,
-  `obs_x_flip`
+  `obs_x_flip`, `mag_type` (`'abs'` default | `'ratio'`, see below)
 * **Algorithm**: `OPTIMIZER`, `DE_MAXITER`, `DE_POPSIZE`, `DE_ATOL`, `DE_TOL`,
   `DE_SEED`, `DE_POLISH`, `DE_WORKERS`, `EARLY_STOPPING`, `EARLY_STOP_PATIENCE`,
   `CMAES_MAXEVALS`, `CMAES_SEED`, `CMAES_SIGMA0`, `CMAES_POPSIZE`,
@@ -282,6 +282,56 @@ Multiple assignments to the **same name within one file** is an error.
   unaffected. Applies to the point-source path on every backend (DE, MCMC and
   the glafic verification recompute); the extended-source flux chi2 keeps
   glafic's own `chi2_usemag`/parity semantics.
+* `mag_type` (an observation key; `'abs'` default, `'ratio'`; alias
+  `MAG_TYPE`, value case-insensitive, quoted) says what
+  `obs_magnifications_list` / `obs_mag_errors_list` hold. `'abs'`: the
+  magnifications μ, compared with the model's μ — every path bit-identical to
+  earlier releases. `'ratio'`: flux ratios (or relative fluxes on any common
+  scale). Each candidate then gets ONE normalisation shared by its matched
+  images, solved in closed form over those with a usable error (σ < 1e29),
+  `N = Σ w|f||μ| / Σ w μ²`, `w = 1/σ²`
+  (`core.optimize.loss.flux_norm`; 0 when nothing fixes the scale), and every
+  magnification comparison uses `N·μ` in place of `μ`:
+  `chi2_mag = Σ ((N|μ_i| − |f_i|)/σ_i)²` (signed, `N·μ_i` against `f_i`, under
+  `abs_mag = False`), and `mag_trend_raw` likewise. This is glafic's
+  `chi2_usemag 0`; the chi2 is invariant under a common rescaling of the
+  ratios and their errors, and of the model, so only the ratios matter.
+  Because the key rides on `LossConfig.mag_type`, it holds on every scoring
+  rail — DE / BIPOP-CMA-ES / jSO, MCMC, `fine_tuning` (all three rounds),
+  calcimage, the glafic verification recompute, CPU and GPU — and inside
+  `Loss` blocks. The image-selection thresholds (`ignore_center_mag`,
+  `ignore_global_mag`) are cuts on the model's own |μ| and are unaffected.
+  * The **reference image** is found automatically: the first entry whose
+    absolute value is 1 (`loss.ratio_reference`, tolerance 1e-9). The free
+    normalisation makes the fit independent of which image carries the 1, so
+    it only labels the data — the run log's `[obs]` line and the figure's
+    axis. With no such entry the list is fitted as relative fluxes in
+    arbitrary units (`ratio_no_reference` warning).
+  * Every image, the reference included, needs its own flux error: an error
+    of 0 is `obs_error_nonpositive` (with a hint when it is the reference's),
+    `1e30` marks an unused flux. Fewer than two usable errors leave
+    `chi2_mag` identically 0 (`ratio_underdetermined` warning).
+  * The in-loop micro-image audit gates use the same convention
+    (`micro_audit.audit_gate_chi2(..., mag_type)`); scored against |μ| a
+    ratio list sits at chi2 ~ 1e6 and the audit would never run. The
+    optimistic bound re-scores the candidate with the triggered images moved
+    onto the normalisation of the untriggered ones
+    (`micro_audit.optimistic_mags`), which is the minimum any Σ|μ|
+    substitution can reach.
+  * The triptych's middle panel becomes "Flux ratio": the observed ratios
+    against `N·|μ_pred|` and `N·|μ@obs|` (one N, the loss's own), with the
+    reference image named on the axis.
+  * `mag_trend_coef` / `mag_trend_raw` act on the normalised fluxes; since N
+    is refitted per candidate they no longer mean "leave |μ| headroom"
+    (`ratio_mag_trend` warning).
+  * Not materialised as a default: an absent key is `'abs'` and adds nothing
+    to `cfg.obs`, and the field is excluded from `LossConfig`'s repr, so the
+    DE-autosave and MCMC checkpoint fingerprints of existing runs are
+    unchanged; writing the key (it is hashed with `cfg.obs`, and named
+    explicitly in the MCMC hash) makes a different search.
+  * Point-source path only. An extended-source run scores the point-source
+    fluxes inside glafic's `c2calc`, where `chi2_usemag` (0 = relative
+    fluxes, -1 = magnifications) plays this role (`mag_type_extend` warning).
 * `gpu_precision` (default `64`) selects the compute precision of the batched
   GPU paths (DE and MCMC): `64` = fp64 everywhere; `48` = mixed — the
   deflection-field / triangle-test phase runs fp32 while the Newton refine and
@@ -442,7 +492,11 @@ Loss = 1 * chi2_mag + 1 * chi2_pos + loss_penalty
   double-underscore names are rejected; `np` (numpy) and `math` are provided.
 * Built-in variables (point path): `chi2_pos`, `chi2_mag`, `penalty`,
   `mag_trend`, `mag_trend_raw`, `LOSS_COEF_A`, `LOSS_COEF_B`,
-  `LOSS_PENALTY_PL`, `mag_trend_coef`, `abs_mag`, `n_img`, `n_pred`,
+  `LOSS_PENALTY_PL`, `mag_trend_coef`, `abs_mag`, `mag_type`, `mag_norm`
+  (the free normalisation N of `mag_type = 'ratio'` for this candidate, 1.0
+  under `'abs'`; `chi2_mag`, `chi2_mag_img` and `mag_trend_raw` already use
+  `mag_norm * pred_mag`, while `pred_mag` itself is always the model's own
+  μ), `n_img`, `n_pred`,
   `n_missing`, `missing_img_penalty`; per-image arrays (index 0..n_img-1,
   NaN for an unmatched image) `obs_pos_x/y` [arcsec], `obs_pos_sigma` [mas],
   `obs_mag`, `obs_mag_err`, `pred_pos_x/y`, `pred_mag`, `delta_pos`,
@@ -671,9 +725,11 @@ The translation, also available as `python -m core.translate.cli to-glade`
   variable: the tied parameter is locked at `ratio × value` and noted.
 * **Cost function.** With observations present the file gets a `Loss` block
   that is glafic's image-plane chi2: `chi2_pos`; the flux term for the input's
-  `chi2_usemag` — `0`: `Σ w (|f| − N|μ|)²` with the free normalisation
-  `N = Σ w|f||μ| / Σ w μ²`; `1`: magnitudes `m + 2.5 log10|μ|` about their
-  weighted mean; `-1`: `chi2_mag` under `abs_mag = True` — and `prior`: one `((p − mean)/σ)²` term
+  `chi2_usemag` — `0`: `chi2_mag` under `mag_type = 'ratio'` (written with the
+  observations) and `abs_mag = True`, i.e. `Σ w (|f| − N|μ|)²` with the free
+  normalisation `N = Σ w|f||μ| / Σ w μ²`; `1`: magnitudes
+  `m + 2.5 log10|μ|` about their weighted mean (an explicit block); `-1`:
+  `chi2_mag` under `abs_mag = True` — and `prior`: one `((p − mean)/σ)²` term
   per `gauss` row (log10 form for `σ < 0`), one per soft `match`, written with
   the model-parameter variables, plus the summed constant of the rows on locked
   parameters. `relrange` rows and non-zero parity flags become
@@ -689,7 +745,8 @@ The translation, also available as `python -m core.translate.cli to-glade`
   of 0 — glafic's "not used" — is written as `1e30`
   (`core.translate.UNUSED_SIGMA`): no weight in any loss, and no error bar in
   the result figure. Time delays and parity flags are kept as `obs_td_list`,
-  `obs_td_err_list`, `obs_parity_list`.
+  `obs_td_err_list`, `obs_parity_list`. With `chi2_usemag 0` and at least one
+  flux in use, `mag_type = 'ratio'` is written next to the arrays.
 * **Extended sources.** `extend` lines / `readobs_extend` give an extend-mode
   config: `ext<model>` components at their own redshifts, the FITS, mask,
   observation and prior files passed on by basename, and the loss
@@ -701,6 +758,20 @@ The translation, also available as `python -m core.translate.cli to-glade`
   `chi2_splane 1`, `nfw_users` / `flag_hodensity` / `hodensity` / `smallcore`
   / `imag_ceil` / `poi_imag_*` at non-default values, a PSF in extend mode,
   `reset_*` / `mv_*` commands, and extended-source models GLADE does not have.
+
+The other direction — `core.translate.glade_to_glafic`, used by the Glafic
+(amoeba) rail for `.dat` selections and by `python -m core.translate.cli
+to-glafic` — writes the model, a `readobs_point` constraint file and a
+`parprior` range file. An optimizing model states how glafic must read the
+flux column, so that its chi2 is GLADE's own: `chi2_usemag 0` for
+`mag_type = 'ratio'`, `chi2_usemag -1` for `'abs'` (left unset, glafic's
+default 0 would score magnifications as relative fluxes). The parity column
+of the constraint file is `obs_parity_list` when the config has one, else the
+sign of the value under `abs_mag = False`, else 0: under the default
+`abs_mag = True` a sign is no parity constraint (deriving the column from the
+sign made glafic return 1e30 for every model of all-positive data). Fluxes and
+their errors are written with full precision, and a `1e30` error goes back to
+glafic's 0.
 
 ## 6. Backends
 

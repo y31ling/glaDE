@@ -41,6 +41,24 @@ def _hr(title: str) -> None:
     print("\n" + "=" * 64 + f"\n{title}\n" + "=" * 64, flush=True)
 
 
+def _mag_type_line(cfg):
+    """One log line for a flux-ratio configuration (``mag_type = 'ratio'``),
+    naming the reference image GLADE identified; ``None`` for the default."""
+    try:
+        from core.format import schema
+        from core.optimize.loss import ratio_reference
+        if schema.normalize_mag_type(cfg.obs.get("mag_type")) != "ratio":
+            return None
+        ref = ratio_reference(cfg.obs.get("obs_magnifications_list") or [])
+        which = (f"image {ref + 1} is the reference (ratio 1)" if ref is not None
+                 else "no image has ratio 1 (relative fluxes in arbitrary units)")
+        return (f"[obs] mag_type = 'ratio': obs_magnifications_list holds flux "
+                f"ratios, fitted with one free normalisation per candidate; "
+                f"{which}")
+    except Exception:  # noqa: BLE001 -- a broken list is reported by validation
+        return None
+
+
 def _make_frame_cb(args, cfg, problem, obs_xy, suptitle_fmt):
     """Per-iteration corner-frame renderer honouring Draw_Graph/draw_interval.
 
@@ -210,6 +228,8 @@ def _main(argv=None) -> int:
     if cfg.applied_defaults:
         print(f"\n[defaults] {', '.join(sorted(cfg.applied_defaults))}", flush=True)
     print(f"[loss] cost function: {getattr(cfg, 'loss_origin', 'legacy')}", flush=True)
+    if _mag_type_line(cfg):
+        print(_mag_type_line(cfg), flush=True)
     for w in (i for i in issues if not i.is_error):
         print(f"[warning] {w.message}", flush=True)
     if errors:
@@ -1692,6 +1712,16 @@ def _amoeba_figure(args, cfg, run_dir, prefix, images, chi2, write_status):
             crit, caus = [], []
 
     abs_mag = bool(cfg.algorithm.get("abs_mag", True))
+    # flux ratios (mag_type = 'ratio'): show the model as N * mu, in the
+    # data's units, exactly as core.report.make_triptych does
+    mag_type = LossConfig.from_cfg(cfg).mag_type
+    ratio_ref = None
+    if mag_type == "ratio":
+        from core.optimize.loss import flux_norm, ratio_reference
+        matched_mag = np.asarray(matched_mag, dtype=float) * flux_norm(
+            matched_mag, obs.magnifications, obs.mag_errors)
+        ref = ratio_reference(obs.magnifications)
+        ratio_ref = None if ref is None else ref + 1
     title = "glafic amoeba result" + (f"  chi²={chi2:.1f}" if chi2 is not None else "")
     out_png = os.path.join(args.out, "result.png")
     plot_triptych(
@@ -1701,7 +1731,8 @@ def _amoeba_figure(args, cfg, run_dir, prefix, images, chi2, write_status):
         mu_pred=matched_mag, mu_at_obs_pred=matched_mag,
         obs_positions_arcsec=obs.positions, pred_positions_arcsec=matched_pos,
         crit_segments=crit, caus_segments=caus or None,
-        output_file=out_png, suptitle=title, abs_mag=abs_mag)
+        output_file=out_png, suptitle=title, abs_mag=abs_mag,
+        mag_type=mag_type, ratio_ref=ratio_ref)
     print(f"  wrote {out_png}", flush=True)
     write_status(triptych="result.png")
 
@@ -1898,6 +1929,8 @@ def _run_amoeba(args, write_status) -> int:
         cfg, issues = load_config(args.files, backend="glafic", with_defaults=True)
         if cfg.applied_defaults:
             print(f"\n[defaults] {', '.join(sorted(cfg.applied_defaults))}", flush=True)
+        if _mag_type_line(cfg):
+            print(_mag_type_line(cfg), flush=True)
         for w in (i for i in issues if not i.is_error):
             print(f"[warning] {w.message}", flush=True)
         errors = [i for i in issues if i.is_error]

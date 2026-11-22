@@ -222,7 +222,63 @@ def test_glade_to_glafic_braces_emit_optimize_and_setopt():
     first = [ln for ln in out["constraint"].splitlines()
              if ln.strip() and not ln.startswith("#")][1].split()
     assert math.isclose(float(first[0]), 1.6, rel_tol=1e-6)
-    assert float(first[2]) == 3.5 and int(first[-1]) == -1   # |mu| + parity sign
+    # the flux column is |mu|; under the default abs_mag = True a sign is
+    # not a parity constraint, so the parity column stays 0 (deriving it
+    # from the sign made glafic reject every model of all-positive data)
+    assert float(first[2]) == 3.5 and int(first[-1]) == 0
+    # ... and the model tells glafic the flux column IS the magnification
+    assert m.secondary["chi2_usemag"] == -1
+
+
+def _constraint_rows(out):
+    return [ln.split() for ln in out["constraint"].splitlines()
+            if ln.strip() and not ln.startswith("#")][1:]
+
+
+def test_glade_to_glafic_flux_column_follows_mag_type_and_parity():
+    def export(extra):
+        cfg, _ = merge([parse_text(_GLADE_BRACES + extra, path="g.dat")])
+        apply_defaults(cfg)
+        return glade_to_glafic(cfg, base_name="demo")
+
+    # flux ratios: glafic's relative-flux chi2 (free normalisation), no parity
+    out = export("mag_type = 'ratio'\n")
+    assert parse_glafic_input(out["model"]).secondary["chi2_usemag"] == 0
+    assert "chi2_usemag" in out["model"].split("startup")[0]
+    assert [int(r[-1]) for r in _constraint_rows(out)] == [0, 0, 0]
+    assert [float(r[2]) for r in _constraint_rows(out)] == [3.5, 2.1, 1.5]
+
+    # a signed comparison (abs_mag = False) keeps the sign as a parity flag
+    out = export("abs_mag = False\n")
+    assert parse_glafic_input(out["model"]).secondary["chi2_usemag"] == -1
+    assert [int(r[-1]) for r in _constraint_rows(out)] == [-1, 1, -1]
+
+    # a glafic file's own parity column round-trips whatever abs_mag says
+    out = export("obs_parity_list = [1, 0, -1]\n")
+    assert [int(r[-1]) for r in _constraint_rows(out)] == [1, 0, -1]
+
+    # "not a constraint" (1e30) goes back to glafic's sigma of 0, and a small
+    # flux / error keeps its digits (a rounded-to-zero error means "unused")
+    text = (_GLADE_BRACES
+            .replace("obs_magnifications_list = [-3.5, 2.1, -1.5]",
+                     "obs_magnifications_list = [3.5e-7, 2.1e-7, 1.5e-7]")
+            .replace("obs_mag_errors_list = [0.3, 0.2, 0.2]",
+                     "obs_mag_errors_list = [3.0e-8, 1e30, 2.0e-8]")
+            + "mag_type = 'ratio'\n")
+    cfg, _ = merge([parse_text(text, path="g.dat")])
+    apply_defaults(cfg)
+    rows = _constraint_rows(glade_to_glafic(cfg, base_name="demo"))
+    assert [float(r[2]) for r in rows] == [3.5e-7, 2.1e-7, 1.5e-7]
+    assert [float(r[4]) for r in rows] == [3.0e-8, 0.0, 2.0e-8]
+
+    # a model with nothing to optimise reads no constraint file: no flux key
+    cfg, _ = merge([parse_text(_GLADE_BRACES.replace("{-0.2, 0.2}", "0.0")
+                               .replace("{250, 400}, {-0.1, 0.1}, {-0.1, 0.1}, "
+                                        "{0.0, 0.4}, {0, 180}",
+                                        "300, 0.0, 0.0, 0.2, 10.0"), path="g.dat")])
+    apply_defaults(cfg)
+    out = glade_to_glafic(cfg)
+    assert out["optimize"] is False and "chi2_usemag" not in out["model"]
 
 
 def test_glade_to_glafic_shared_var_emits_match_tie():
@@ -477,7 +533,13 @@ def test_glafic_fit_translates_into_a_runnable_config():
     assert sie.category_override == "lens"
     # glafic's chi2 as the cost function, its image-count rule as GLADE keys
     block = cfg.algorithm["Loss"].source
-    assert "chi2_flux" in block and "sie1_x" in block and "Loss = chi2_pos" in block
+    # chi2_usemag 0 (relative fluxes, one free normalisation) is GLADE's own
+    # mag_type = 'ratio': the block uses the built-in chi2_mag
+    assert "chi2_mag" in block and "chi2_flux" not in block
+    assert "sie1_x" in block and "Loss = chi2_pos" in block
+    assert cfg.obs["mag_type"] == "ratio" and cfg.algorithm["abs_mag"] is True
+    from core.optimize.loss import LossConfig
+    assert LossConfig.from_cfg(cfg).mag_type == "ratio"
     assert cfg.algorithm["center_image_ignore"] is True
     assert cfg.algorithm["ignore_center_mag"] == 0.0
     # observations: arcsec -> mas, in glafic's own frame
@@ -498,7 +560,7 @@ def test_free_lock_writes_values_not_boxes():
     assert all(isinstance(p, Fixed) for c in cfg.components for p in c.params)
     assert not cfg.user_vars
     assert cfg.source["source_x"] == -0.15
-    assert "Loss = chi2_pos + chi2_flux" in cfg.algorithm["Loss"].source
+    assert "Loss = chi2_pos + chi2_mag" in cfg.algorithm["Loss"].source
     try:
         glafic_to_glade(POINT_INPUT, free="maybe")
     except ValueError:
@@ -527,6 +589,7 @@ def test_unused_errors_and_position_only_loss():
     assert cfg.obs["obs_pos_sigma_mas_list"] == [10.0, UNUSED_SIGMA]
     block = cfg.algorithm["Loss"].source
     assert "Loss = chi2_pos\n" in block and "chi2_flux" not in block
+    assert "mag_type" not in cfg.obs            # no flux is used: nothing to say
     assert any("sigma_pos is 0" in n for n in docs["notes"])
 
 

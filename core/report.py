@@ -294,6 +294,18 @@ def make_triptych(opt_result: OptResult,
     # the magnification panel follows the loss convention (abs_mag, default
     # True: |mu| bars upward from 0; False keeps the signed values)
     abs_mag = bool(opt_result.problem.cfg.algorithm.get("abs_mag", True))
+    # ... and mag_type: flux ratios are compared with N * mu, so the panel
+    # shows the model in the data's units. One N -- the one the loss solves
+    # for the plotted (audited) magnifications -- scales the mu@obs dots too,
+    # which keeps the bar-vs-dot gap what it is for magnifications.
+    ratio_ref = None
+    if lc.mag_type == "ratio":
+        from .optimize.loss import flux_norm, ratio_reference
+        norm = flux_norm(matched_mag, obs.magnifications, obs.mag_errors)
+        matched_mag = np.asarray(matched_mag, dtype=float) * norm
+        mu_at_obs_pred = np.asarray(mu_at_obs_pred, dtype=float) * norm
+        ref = ratio_reference(obs.magnifications)
+        ratio_ref = None if ref is None else img_numbers[ref]
 
     return plot_triptych(
         img_numbers=img_numbers,
@@ -312,6 +324,8 @@ def make_triptych(opt_result: OptResult,
         suptitle=suptitle,
         show_2sigma=show_2sigma,
         abs_mag=abs_mag,
+        mag_type=lc.mag_type,
+        ratio_ref=ratio_ref,
     )
 
 

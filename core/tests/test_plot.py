@@ -234,6 +234,96 @@ def test_make_triptych_end_to_end_with_fake_backend():
         assert path == out and _exists_nonempty(out)
 
 
+def _middle_panel(render):
+    """Run *render* (a plot call) and return the magnification panel's
+    ``(ylabel, title, legend labels, obs bar heights, model bar heights)``."""
+    from matplotlib.container import BarContainer
+    import core.plot.triptych as trip
+    grabbed = []
+    real_close = trip.plt.close
+    trip.plt.close = lambda fig=None: grabbed.append(fig)
+    try:
+        render()
+    finally:
+        trip.plt.close = real_close
+    ax = grabbed[0].axes[1]
+    bars = [c for c in ax.containers if isinstance(c, BarContainer)]
+    out = (ax.get_ylabel(), ax.get_title(),
+           [t.get_text() for t in ax.get_legend().get_texts()],
+           [p.get_height() for p in bars[0]], [p.get_height() for p in bars[1]])
+    real_close(grabbed[0])
+    return out
+
+
+def test_plot_triptych_flux_ratio_panel():
+    """mag_type = 'ratio' relabels the magnification panel (and names the
+    reference image); the default labels are untouched."""
+    obs = np.array([[-0.266, 0.0], [0.118, -0.221], [0.238, 0.227], [-0.126, 0.319]])
+    common = dict(
+        img_numbers=[1, 2, 3, 4],
+        delta_pos_mas=[0.3, 0.6, 1.2, 0.8],
+        sigma_pos_mas=[0.41, 0.86, 2.23, 3.11],
+        mu_obs=[0.4775, 0.5990, 1.0, 0.1148],
+        mu_obs_err=[0.04, 0.04, 0.04, 0.04],
+        mu_pred=[-0.47, 0.61, -0.99, 0.12],       # already N * mu, signed
+        mu_at_obs_pred=[-0.46, 0.60, -1.01, 0.12],
+        obs_positions_arcsec=obs,
+        pred_positions_arcsec=obs + 0.002,
+        crit_segments=[[[-0.1, -0.1], [0.1, 0.1]]],
+    )
+    with tempfile.TemporaryDirectory() as d:
+        out = os.path.join(d, "ratio.png")
+        ylabel, title, legend, mo, mp = _middle_panel(lambda: plot_triptych(
+            output_file=out, mag_type="ratio", ratio_ref=3, **common))
+        assert _exists_nonempty(out)
+        assert ylabel == "Flux ratio (image 3 = 1)" and title == "Flux ratio"
+        assert legend == ["ratio_obs", "N·|μ_pred|", "N·|μ@obs|"]
+        assert mo == [0.4775, 0.5990, 1.0, 0.1148] and mp == [0.47, 0.61, 0.99, 0.12]
+        # no image is the unit / signed comparison
+        ylabel, _t, legend, _mo, mp = _middle_panel(lambda: plot_triptych(
+            output_file=out, mag_type="ratio", abs_mag=False, **common))
+        assert ylabel == "Flux ratio" and legend == ["ratio_obs", "N·μ_pred", "N·μ@obs"]
+        assert mp == [-0.47, 0.61, -0.99, 0.12]
+        # the default is what it always was
+        ylabel, title, legend, _mo, _mp = _middle_panel(lambda: plot_triptych(
+            output_file=out, **common))
+        assert (ylabel, title) == ("|μ|", "Magnification")
+        assert legend == ["|μ_obs|", "|μ_pred|", "|μ@obs|"]
+
+
+def test_make_triptych_shows_normalised_fluxes_for_ratio_data():
+    """End to end: a flux-ratio fit whose model magnifications are 5x larger
+    than 'the truth' -- the panel must show N * |mu|, i.e. the ratios."""
+    from core.format import lint_text
+    from core.tests.test_optimize import TEST_CFG
+    true_mu = np.array([-35.6, 15.7, -7.5, 9.1])
+    ratios = [float(v) for v in np.abs(true_mu) / 35.6]   # image 1 = 1
+    text = (TEST_CFG
+            .replace("obs_magnifications_list = [-35.6, 15.7, -7.5, 9.1]",
+                     f"obs_magnifications_list = {ratios}")
+            .replace("obs_mag_errors_list = [2.1, 1.3, 1.0, 1.1]",
+                     "obs_mag_errors_list = [0.002, 0.002, 0.002, 0.002]")
+            + "mag_type = 'ratio'\n")
+    cfg, issues = lint_text(text, backend="cpu", with_defaults=True)
+    assert not any(i.is_error for i in issues), [str(i) for i in issues]
+    obs = build_obs(cfg)
+    backend = FakeBackend(obs.positions, 5.0 * true_mu)
+    result = optimize(cfg, backend=backend,
+                      de_overrides={"maxiter": 300, "popsize": 20, "seed": 0,
+                                    "polish": True, "early_stopping": True,
+                                    "early_stop_patience": 25},
+                      record_population=False)
+    assert result.loss < 1e-3
+    with tempfile.TemporaryDirectory() as d:
+        out = os.path.join(d, "result.png")
+        ylabel, title, _legend, mo, mp = _middle_panel(lambda: make_triptych(
+            result, obs, output_file=out, backend=backend, suptitle="ratio"))
+        assert _exists_nonempty(out)
+        assert ylabel == "Flux ratio (image 1 = 1)" and title == "Flux ratio"
+        assert np.allclose(mo, ratios)
+        assert np.allclose(mp, ratios, atol=2e-3), (mp, ratios)   # not 178, 78, ...
+
+
 def _run_all() -> int:
     funcs = sorted((n, f) for n, f in globals().items()
                    if n.startswith("test_") and callable(f))

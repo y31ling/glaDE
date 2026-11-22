@@ -40,7 +40,7 @@ from typing import Callable, Optional
 import numpy as np
 
 from .format import schema
-from .optimize.loss import LossConfig, ml_loss
+from .optimize.loss import LossConfig, flux_norm, ml_loss
 from .optimize.matching import assign_images, select_images
 from .optimize.scene import ObsData, Scene
 
@@ -77,13 +77,54 @@ FAKE_REL_TOL = 0.05         # |sum|mu|-|mu_single|| / max(|mu_single|,1) gate
 AUDIT_GATE_CHI2 = 300.0
 _GATE_LC = LossConfig(coef_a=1.0, coef_b=1.0, penalty_pl=0.0,
                       missing_img_penalty=0.0, abs_mag=True)
+# The same fixed convention for flux-ratio data (mag_type = 'ratio'): the
+# magnification term is the free-normalisation chi2. Scoring ratios against
+# |mu| would put every candidate at chi2 ~ 1e6 and switch the audit off.
+_GATE_LC_RATIO = LossConfig(coef_a=1.0, coef_b=1.0, penalty_pl=0.0,
+                            missing_img_penalty=0.0, abs_mag=True,
+                            mag_type="ratio")
 
 
-def audit_gate_chi2(delta_mas, matched_mag, obs: ObsData, obs_idx) -> float:
-    """The fixed-convention gate chi2 for one matched candidate."""
+def audit_gate_chi2(delta_mas, matched_mag, obs: ObsData, obs_idx,
+                    mag_type: str = "abs") -> float:
+    """The fixed-convention gate chi2 for one matched candidate. ``mag_type``
+    is the run's (``loss_cfg.mag_type``): ``'ratio'`` compares the observed
+    flux ratios with the normalised model fluxes, as the loss does."""
     idx = np.asarray(obs_idx)
     return ml_loss(delta_mas, matched_mag, obs.magnifications[idx],
-                   obs.mag_errors[idx], obs.pos_sigma_mas[idx], _GATE_LC)
+                   obs.mag_errors[idx], obs.pos_sigma_mas[idx],
+                   _GATE_LC_RATIO if mag_type == "ratio" else _GATE_LC)
+
+
+def optimistic_mags(matched_mag, obs_mag, obs_mag_err, trig_rows,
+                    mag_type: str = "abs") -> np.ndarray:
+    """``matched_mag`` with the triggered rows moved to where their
+    magnification residual vanishes -- the best a Sigma|mu| substitution could
+    do, i.e. the input of the optimistic audit bound. All arrays are the
+    candidate's matched rows.
+
+    ``'abs'``: a triggered prediction becomes the observed value. ``'ratio'``:
+    residuals are measured after the free normalisation, which ties every
+    image together, so the triggered rows go onto the line through the
+    UNTRIGGERED ones: ``obs / N_u`` with ``N_u`` fitted to those alone.
+    Refitting all rows then returns exactly ``N_u`` -- the triggered terms are
+    zero and the others sit at their own minimum, a true lower bound of the
+    audited chi2. With no untriggered row to fix the scale the triggered rows
+    take the observed ratios themselves (N = 1, residual zero)."""
+    out = np.array(matched_mag, dtype=float, copy=True)
+    ti = np.asarray(trig_rows, dtype=int)
+    if ti.size == 0:
+        return out
+    om = np.asarray(obs_mag, dtype=float)
+    if mag_type != "ratio":
+        out[ti] = om[ti]
+        return out
+    rest = np.ones(out.shape[0], dtype=bool)
+    rest[ti] = False
+    n_u = flux_norm(out[rest], om[rest],
+                    np.asarray(obs_mag_err, dtype=float)[rest])
+    out[ti] = om[ti] / n_u if n_u > 0.0 else om[ti]
+    return out
 
 
 def auto_check_mode(algorithm: dict) -> int:
@@ -713,14 +754,25 @@ def checked_point_source_loss(images, obs: ObsData, loss_cfg: LossConfig,
             # gates on the ACTUAL chi2 (strict mode: when every image sits in
             # a trigger zone the optimistic bound degenerates to chi2_pos and
             # stops gating at all — king-like rc ~ tens of mas).
-            gate = audit_gate_chi2(delta, matched_mag, obs, obs_idx)
+            mag_type = getattr(loss_cfg, "mag_type", "abs")
+            gate = audit_gate_chi2(delta, matched_mag, obs, obs_idx, mag_type)
             if apply_loss_gate != 2:
                 co_g = np.asarray(obs.center_offset, dtype=float)
                 mxy = matched_pos - co_g
                 trig_rows = [i for i in range(len(matched_mag))
                              if triggered(perturbers, float(mxy[i, 0]),
                                           float(mxy[i, 1])) is not None]
-                if trig_rows:
+                if trig_rows and mag_type == "ratio":
+                    # flux ratios: the free normalisation ties the images
+                    # together, so there is no per-image term to subtract --
+                    # re-score with the triggered rows at their best case
+                    oi = np.asarray(obs_idx)
+                    gate = audit_gate_chi2(
+                        delta, optimistic_mags(
+                            matched_mag, np.asarray(obs.magnifications)[oi],
+                            np.asarray(obs.mag_errors)[oi], trig_rows, "ratio"),
+                        obs, obs_idx, "ratio")
+                elif trig_rows:
                     ti = np.asarray(trig_rows, dtype=int)
                     oi = np.asarray(obs_idx)
                     om = np.asarray(obs.magnifications)[oi][ti]

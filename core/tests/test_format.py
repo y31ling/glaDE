@@ -670,6 +670,114 @@ def test_user_var_cross_file_reference():
 
 
 # --------------------------------------------------------------------------- #
+# mag_type: 'abs' (default) | 'ratio'
+# --------------------------------------------------------------------------- #
+
+_RATIO_GOOD = (_GOOD
+               .replace("obs_magnifications_list = [-35.6, 15.7, -7.5, 9.1]",
+                        "obs_magnifications_list = [0.4775, 0.5990, 1.0, 0.1148]")
+               .replace("obs_mag_errors_list = [2.1, 1.3, 1.0, 1.1]",
+                        "obs_mag_errors_list = [0.04, 0.04, 0.04, 0.04]"))
+
+
+def _codes(issues, severity=None):
+    return [i.code for i in issues if severity is None or i.severity == severity]
+
+
+def test_mag_type_is_an_observation_key_with_no_materialised_default():
+    from core.format import schema
+    assert schema.classify_scalar("mag_type") == "obs"
+    assert schema.classify_scalar("MAG_TYPE") == "obs"       # alias
+    assert schema.normalize_mag_type(None) == "abs"
+    assert schema.normalize_mag_type(" Ratio ") == "ratio"
+    assert schema.normalize_mag_type("relative") is None
+    assert schema.normalize_mag_type(1.0) is None
+    # absent key = 'abs', and NOT written into cfg.obs by apply_defaults: a
+    # materialised default would change every existing checkpoint fingerprint
+    cfg, issues = lint_text(_GOOD, backend="cpu", with_defaults=True)
+    assert not has_errors(issues)
+    assert "mag_type" not in cfg.obs and "mag_type" not in cfg.applied_defaults
+    cfg, issues = lint_text(_RATIO_GOOD + "mag_type = 'ratio'\n", backend="cpu",
+                            with_defaults=True)
+    assert not has_errors(issues), [str(i) for i in issues if i.is_error]
+    assert cfg.obs["mag_type"] == "ratio" and "mag_type" not in cfg.other
+    assert not [c for c in _codes(issues) if "ratio" in c or "mag_type" in c]
+    for line in ("mag_type = 'abs'", "MAG_TYPE = 'RATIO'", 'mag_type = "Ratio"'):
+        cfg, issues = lint_text(_RATIO_GOOD + line + "\n", backend="cpu",
+                                with_defaults=True)
+        assert not has_errors(issues), (line, [str(i) for i in issues])
+
+
+def test_mag_type_bad_values_are_errors_with_a_hint():
+    from core.format.diagnostics import ERROR
+    for line in ("mag_type = 'relative'", "mag_type = 1", "mag_type = {0, 1}",
+                 "mag_type = True"):
+        cfg, issues = lint_text(_RATIO_GOOD + line + "\n", backend="cpu",
+                                with_defaults=True)
+        assert "bad_mag_type" in _codes(issues, ERROR), line
+    # a forgotten pair of quotes gets a syntax error that says what to write
+    for word in ("ratio", "abs"):
+        try:
+            parse_text(f"mag_type = {word}\n")
+        except GladeSyntaxError as exc:
+            assert f"mag_type = '{word}'" in str(exc), str(exc)
+        else:
+            raise AssertionError("an unquoted mag_type value was accepted")
+
+
+def test_mag_type_ratio_checks():
+    from core.format.diagnostics import ERROR, WARNING
+    R = "mag_type = 'ratio'\n"
+
+    def run(text):
+        return lint_text(text, backend="cpu", with_defaults=True)[1]
+
+    # no image has ratio 1: still a valid fit (relative fluxes), but say so
+    issues = run(_RATIO_GOOD.replace("0.5990, 1.0, 0.1148", "0.5990, 1.05, 0.1148") + R)
+    assert not has_errors(issues)
+    assert "ratio_no_reference" in _codes(issues, WARNING)
+    # a negative unit (a sign under abs_mag = False) is still the reference
+    issues = run(_RATIO_GOOD.replace("0.5990, 1.0, 0.1148", "0.5990, -1.0, 0.1148") + R)
+    assert "ratio_no_reference" not in _codes(issues)
+
+    # every image needs its own error -- the reference (ratio 1) included
+    issues = run(_RATIO_GOOD.replace("[0.04, 0.04, 0.04, 0.04]",
+                                     "[0.04, 0.04, 0.0, 0.04]") + R)
+    bad = [i for i in issues if i.code == "obs_error_nonpositive"]
+    assert len(bad) == 1 and bad[0].severity == ERROR
+    assert "reference image" in bad[0].message and "[2]" in bad[0].message
+    # ... the hint is about the reference only, and only under 'ratio'
+    issues = run(_RATIO_GOOD.replace("[0.04, 0.04, 0.04, 0.04]",
+                                     "[0.0, 0.04, 0.04, 0.04]") + R)
+    bad = [i for i in issues if i.code == "obs_error_nonpositive"]
+    assert len(bad) == 1 and "reference image" not in bad[0].message
+    issues = run(_RATIO_GOOD.replace("[0.04, 0.04, 0.04, 0.04]",
+                                     "[0.04, 0.04, 0.0, 0.04]"))
+    bad = [i for i in issues if i.code == "obs_error_nonpositive"]
+    assert len(bad) == 1 and "reference image" not in bad[0].message
+
+    # fewer than two usable fluxes: the normalisation absorbs everything
+    issues = run(_RATIO_GOOD.replace("[0.04, 0.04, 0.04, 0.04]",
+                                     "[1e30, 1e30, 0.04, 1e30]") + R)
+    assert "ratio_underdetermined" in _codes(issues, WARNING)
+    assert "ratio_underdetermined" not in _codes(run(_RATIO_GOOD + R))
+
+    # the |mu| headroom prior loses its meaning under a refitted normalisation
+    assert "ratio_mag_trend" in _codes(run(_RATIO_GOOD + R + "mag_trend_coef = 0.5\n"),
+                                       WARNING)
+    assert "ratio_mag_trend" in _codes(
+        run(_RATIO_GOOD + R + "######\nLoss = chi2_pos + mag_trend_raw\n######\n"))
+    # ... but the legacy formula merely NAMES mag_trend (0 while the coef is 0)
+    assert "ratio_mag_trend" not in _codes(run(
+        _RATIO_GOOD + R + "######\nLoss = LOSS_COEF_A * chi2_pos + LOSS_COEF_B "
+        "* chi2_mag + penalty + mag_trend\n######\n"))
+    assert "ratio_mag_trend" not in _codes(run(_RATIO_GOOD + "mag_trend_coef = 0.5\n"))
+
+    # the default never triggers any of them
+    assert not [c for c in _codes(run(_GOOD)) if "ratio" in c or "mag_type" in c]
+
+
+# --------------------------------------------------------------------------- #
 # manual runner
 # --------------------------------------------------------------------------- #
 

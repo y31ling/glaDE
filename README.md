@@ -10,7 +10,8 @@ library.
 > **Current release: V0.8.3.** GLADE now speaks glafic: `glade.glafic` is the
 > glafic module itself, and a glafic input file — with its observation and
 > prior files — converts into a GLADE config that runs unchanged, or can simply
-> be selected in place of one.
+> be selected in place of one. Flux ratios can now be fitted directly
+> (`mag_type = 'ratio'`), and the user manual has been rewritten.
 
 Changelogs: [中文](Update.txt) / [English](update_en.txt).
 User manual: [English](manual/GLADE_Manual_en.md) / [中文](manual/GLADE_Manual_zh.md).
@@ -162,7 +163,7 @@ working PyTorch/CUDA setup.
 
 | version | comments |
 |:---|:---|
-| 0.8.3 | glafic compatibility (`glade.glafic`, direct use and one-step conversion of glafic input files), secondary images of compact sub-structures found on the GPU, zero-width `{v, v}` boxes refused. |
+| 0.8.3 | glafic compatibility (`glade.glafic`, direct use and one-step conversion of glafic input files), secondary images of compact sub-structures found on the GPU, zero-width `{v, v}` boxes refused, flux-ratio fitting (`mag_type = 'ratio'`), rewritten user manual. |
 | 0.8.2 | Optimizer autosave and exact resume (`Iteration_autosave`, `--fresh`, the WebUI Resume button), provisional results written mid-run. |
 | 0.8.1 | GPU out-of-memory recovery and the `chunk_size` key, `CMAES_STOP_AT_LOSS`, and an overhauled Editor template panel. |
 | 0.8.0-Crave | Fully customisable loss functions (`###### Loss` blocks and WebUI presets), resumable MCMC with faster high-dimensional mixing, per-round losses for `fine_tuning`. |

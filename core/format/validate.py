@@ -232,6 +232,14 @@ def _check_obs(cfg: GladeConfig, issues: list[Issue]) -> None:
                     f"obs_positions_mas_list[{i}] must be a [x, y] pair"))
                 break
 
+    # mag_type = 'ratio': the image whose ratio is 1 is the reference -- it
+    # only labels the data, but a user who knows ratio lists as "B/A +- sigma"
+    # tends to give it an error of 0, which this path cannot take
+    ratio_ref = None
+    if (schema.normalize_mag_type(cfg.obs.get("mag_type")) == "ratio"
+            and not extend):
+        ratio_ref = _ratio_reference(arrays.get("obs_magnifications_list"))
+
     # measurement errors must be finite and strictly positive: a 0/negative or
     # non-finite position-sigma or magnification-error divides the chi2 by zero
     # (or carries a NaN), so the loss becomes inf/NaN. np.argmin then selects the
@@ -245,11 +253,109 @@ def _check_obs(cfg: GladeConfig, issues: list[Issue]) -> None:
             if isinstance(v, bool) or not isinstance(v, (int, float)):
                 continue  # non-numeric entries are reported by the obs_type check
             if not math.isfinite(v) or v <= 0:
+                hint = ""
+                if key == "obs_mag_errors_list" and i == ratio_ref:
+                    hint = (" — under mag_type = 'ratio' the reference image "
+                            "(ratio 1) needs its own flux error too: every "
+                            "image, the reference included, is fitted with "
+                            "one free normalisation")
                 issues.append(Issue(
                     ERROR, "obs_error_nonpositive",
                     f"{key}[{i}] = {v} must be a finite, positive measurement "
                     f"error; a zero/negative/non-finite value makes the chi2 loss "
-                    f"NaN/Inf and silently stalls the optimizer"))
+                    f"NaN/Inf and silently stalls the optimizer" + hint))
+
+
+def _is_number(v) -> bool:
+    return (isinstance(v, (int, float)) and not isinstance(v, bool)
+            and math.isfinite(v))
+
+
+def _ratio_reference(mags) -> Optional[int]:
+    """Index of the image whose flux ratio is 1 (see
+    :func:`core.optimize.loss.ratio_reference`), ``None`` when there is none
+    or the list is not all numbers."""
+    if not isinstance(mags, list) or not mags or not all(_is_number(v) for v in mags):
+        return None
+    from ..optimize.loss import ratio_reference
+    return ratio_reference(mags)
+
+
+def _check_mag_type(cfg: GladeConfig, issues: list[Issue]) -> None:
+    """The ``mag_type`` observation key: ``'abs'`` (default) or ``'ratio'``."""
+    raw = cfg.obs.get("mag_type")
+    if raw is None:
+        return
+    src = cfg.provenance.get("mag_type")
+    mag_type = schema.normalize_mag_type(raw)
+    if mag_type is None:
+        hint = (" — if this was one of your own variables in an older .dat, "
+                "rename it: mag_type is a reserved observation key"
+                if isinstance(raw, (Bounds, int, float)) else "")
+        issues.append(Issue(
+            ERROR, "bad_mag_type",
+            f"mag_type = {raw!r}: expected 'abs' (obs_magnifications_list "
+            f"holds magnifications, the default) or 'ratio' (it holds flux "
+            f"ratios, fitted with one free normalisation)" + hint,
+            source_file=src))
+        return
+    if mag_type != "ratio":
+        return
+
+    if is_extend_mode(cfg):
+        usemag = cfg.algorithm.get("chi2_usemag", 0)
+        issues.append(Issue(
+            WARNING, "mag_type_extend",
+            f"mag_type only acts on the point-source loss; an extended-source "
+            f"run scores the point-source fluxes with glafic's chi2_usemag "
+            f"(here {usemag!r}): 0 = relative fluxes with a free "
+            f"normalisation, the counterpart of 'ratio'; -1 = magnifications",
+            source_file=src))
+        return
+
+    mags = cfg.obs.get("obs_magnifications_list")
+    errs = cfg.obs.get("obs_mag_errors_list")
+    if (isinstance(mags, list) and mags and all(_is_number(v) for v in mags)
+            and _ratio_reference(mags) is None):
+        issues.append(Issue(
+            WARNING, "ratio_no_reference",
+            "mag_type = 'ratio': no entry of obs_magnifications_list is 1, so "
+            "no reference image was identified. The values are fitted as "
+            "relative fluxes in arbitrary units — one free normalisation, so "
+            "the result does not depend on it — but check the list if one "
+            "image was meant to be the unit", source_file=src))
+    if isinstance(errs, list) and errs and all(_is_number(v) for v in errs):
+        from ..optimize.loss import UNUSED_ERR
+        if sum(1 for v in errs if 0 < v < UNUSED_ERR) < 2:
+            issues.append(Issue(
+                WARNING, "ratio_underdetermined",
+                "mag_type = 'ratio': fewer than two images have a usable flux "
+                "error, so the free normalisation fits the data exactly and "
+                "chi2_mag is always 0 (the fluxes constrain nothing)",
+                source_file=src))
+
+    mt = cfg.algorithm.get("mag_trend_coef")
+    trend = _is_number(mt) and mt > 0
+    if not trend:
+        from ..optimize.costfn import referenced_names
+        for key in schema.LOSS_BLOCK_KEYS:
+            blk = cfg.algorithm.get(key)
+            if not isinstance(blk, CodeBlock):
+                continue
+            try:
+                trend = "mag_trend_raw" in referenced_names(blk.source)
+            except SyntaxError:
+                trend = False                 # reported by _check_loss_blocks
+            if trend:
+                break
+    if trend:
+        issues.append(Issue(
+            WARNING, "ratio_mag_trend",
+            "mag_type = 'ratio': mag_trend / mag_trend_raw compare the "
+            "NORMALISED model fluxes with the ratios, and the normalisation is "
+            "refitted for every candidate, so the term no longer means "
+            "'leave |mu| headroom for substructure' — consider dropping it",
+            source_file=src))
 
 
 def _check_component(comp: Component, backend: Optional[str],
@@ -362,6 +468,7 @@ def validate(cfg: GladeConfig, backend: Optional[str] = None) -> list[Issue]:
 
     _check_unfilled_scalars(cfg, issues)
     _check_obs(cfg, issues)
+    _check_mag_type(cfg, issues)
     _check_user_vars(cfg, issues)
     _check_zero_width(cfg, issues)
     _check_loss_blocks(cfg, issues)

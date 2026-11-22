@@ -582,6 +582,259 @@ def test_objective_is_picklable_by_name():
 
 
 # --------------------------------------------------------------------------- #
+# mag_type = 'ratio': flux ratios with one free normalisation
+# --------------------------------------------------------------------------- #
+
+_RATIO = np.array([0.4775, 0.5990, 1.0000, 0.1148])     # image 3 = 1
+_RATIO_ERR = np.array([0.04, 0.05, 0.03, 0.02])
+
+# the block GLADE users had to write by hand (and the glafic importer wrote)
+# before mag_type existed -- the built-in must reproduce it
+_HAND_BLOCK = (
+    "use = matched & (obs_mag_err < 1e29)\n"
+    "w = 1.0 / obs_mag_err[use] ** 2\n"
+    "mu = np.abs(pred_mag[use])\n"
+    "flux = np.abs(obs_mag[use])\n"
+    "den = np.sum(w * mu * mu)\n"
+    "norm = np.sum(w * flux * mu) / den if den > 0 else 0.0\n"
+    "Loss = chi2_pos + np.sum(w * (flux - norm * mu) ** 2)\n")
+
+
+def _ratio_cfg(**kw):
+    from core.optimize.loss import LossConfig
+    return LossConfig(coef_a=1.0, coef_b=1.0, penalty_pl=0.0,
+                      mag_type="ratio", **kw)
+
+
+def test_mag_type_ratio_free_normalisation():
+    """chi2_mag = sum(((N|mu| - |f|) / sigma)^2) with the closed-form
+    N = sum(w|f||mu|) / sum(w mu^2): glafic's chi2_usemag 0."""
+    from core.optimize.loss import LossConfig, flux_norm, ml_loss
+    f, e = _RATIO, _RATIO_ERR
+    mu = np.array([-9.1, 12.4, -22.0, 2.0])               # signed model mu
+    zero = np.zeros(4)
+    one = np.ones(4)
+    w = 1.0 / e ** 2
+    n = float(np.sum(w * f * np.abs(mu)) / np.sum(w * mu * mu))
+    want = float(np.sum(w * (n * np.abs(mu) - f) ** 2))
+    assert math.isclose(flux_norm(mu, f, e), n, rel_tol=1e-15)
+    got = ml_loss(zero, mu, f, e, one, _ratio_cfg())
+    assert math.isclose(got, want, rel_tol=1e-14), (got, want)
+    assert want > 1.0                                     # a real misfit
+
+    # a model whose mu are proportional to the ratios fits exactly, whatever
+    # its absolute scale or parities -- and is hopeless read as magnifications
+    perfect = 7.3 * f * np.array([-1.0, 1.0, -1.0, 1.0])
+    assert ml_loss(zero, perfect, f, e, one, _ratio_cfg()) < 1e-20
+    assert ml_loss(zero, perfect, f, e, one,
+                   LossConfig(coef_a=1.0, coef_b=1.0, penalty_pl=0.0)) > 1e4
+
+    # only the ratios matter: rescaling data+errors, or the model, changes nothing
+    for c in (3.0, 1.0e-17, 250.0):
+        assert math.isclose(ml_loss(zero, mu, c * f, c * e, one, _ratio_cfg()),
+                            want, rel_tol=1e-12)
+        assert math.isclose(ml_loss(zero, c * mu, f, e, one, _ratio_cfg()),
+                            want, rel_tol=1e-12)
+    # ... so it does not matter which image carries the 1
+    assert math.isclose(ml_loss(zero, mu, f / f[0], e / f[0], one, _ratio_cfg()),
+                        want, rel_tol=1e-12)
+
+    # the position term and the coefficients are untouched
+    delta = np.array([0.5, 1.5, 0.2, 3.0])
+    sig = np.array([1.0, 1.0, 2.0, 2.0])
+    full = LossConfig(mag_type="ratio")                   # A=4, B=1, PL=1e4
+    pos = float(np.sum((delta / sig) ** 2))
+    pen = 1.0e4 * (1.5 + 3.0)
+    assert math.isclose(ml_loss(delta, mu, f, e, sig, full),
+                        4.0 * pos + want + pen, rel_tol=1e-13)
+
+
+def test_mag_type_ratio_signs_unused_errors_and_partial_match():
+    from core.optimize.loss import flux_norm, ml_loss
+    f, e = _RATIO, _RATIO_ERR
+    mu = np.array([-9.1, 12.4, -22.0, 2.0])
+    zero, one = np.zeros(4), np.ones(4)
+    w = 1.0 / e ** 2
+    n = flux_norm(mu, f, e)
+
+    # abs_mag = False keeps the signs; N is still solved from absolute values
+    signed_obs = f * np.array([-1.0, 1.0, 1.0, 1.0])      # image 3: wrong sign
+    want = float(np.sum(w * (n * mu - signed_obs) ** 2))
+    got = ml_loss(zero, mu, signed_obs, e, one, _ratio_cfg(abs_mag=False))
+    assert math.isclose(got, want, rel_tol=1e-14)
+    assert got > ml_loss(zero, mu, signed_obs, e, one, _ratio_cfg())
+
+    # an unused flux (error 1e30, glafic's sigma 0) neither sets N nor costs
+    e2 = e.copy()
+    e2[1] = 1.0e30
+    keep = np.array([0, 2, 3])
+    n3 = flux_norm(mu[keep], f[keep], e[keep])
+    assert math.isclose(flux_norm(mu, f, e2), n3, rel_tol=1e-15)
+    want3 = float(np.sum(w[keep] * (n3 * np.abs(mu[keep]) - f[keep]) ** 2))
+    assert math.isclose(ml_loss(zero, mu, f, e2, one, _ratio_cfg()), want3,
+                        rel_tol=1e-12)
+    # nothing fixes the scale: N = 0 by convention, never a division by zero
+    assert flux_norm(mu, f, np.full(4, 1.0e30)) == 0.0
+    assert flux_norm(np.zeros(4), f, e) == 0.0
+
+    # a partial match normalises over the images it has (the reference image
+    # -- here image 3 -- may be the missing one)
+    part = ml_loss(zero[keep[:2]], mu[[0, 1]], f[[0, 1]], e[[0, 1]],
+                   one[[0, 1]], _ratio_cfg())
+    n2 = flux_norm(mu[[0, 1]], f[[0, 1]], e[[0, 1]])
+    assert math.isclose(
+        part, float(np.sum(w[[0, 1]] * (n2 * np.abs(mu[[0, 1]]) - f[[0, 1]]) ** 2)),
+        rel_tol=1e-14)
+
+    # the trend prior reads the normalised fluxes as well
+    trend = (ml_loss(zero, mu, f, e, one, _ratio_cfg(mag_trend_coef=2.0))
+             - ml_loss(zero, mu, f, e, one, _ratio_cfg()))
+    assert math.isclose(
+        trend, 2.0 * float(np.sum(np.maximum(0.0, n * np.abs(mu) - f))),
+        rel_tol=1e-12)
+
+
+def test_mag_type_ratio_reference_image():
+    """GLADE finds the image whose ratio is 1 by itself; it only labels."""
+    from core.optimize.loss import ratio_reference
+    assert ratio_reference(_RATIO) == 2
+    assert ratio_reference([0.3, -1.0, 0.2]) == 1          # |value| = 1
+    assert ratio_reference([1.0, 0.9, 0.8, 1.0]) == 0      # several: the first
+    assert ratio_reference([0.48, 0.60, 1.05, 0.11]) is None
+    assert ratio_reference([1.0 + 5e-10, 0.2]) == 0        # within tolerance
+    assert ratio_reference([]) is None
+
+
+def test_mag_type_ratio_matches_the_hand_written_block():
+    """Native formula, legacy-preset block and the block users wrote by hand
+    agree; Loss blocks get mag_type / mag_norm and an untouched pred_mag."""
+    from core.format.values import CodeBlock
+    from core.optimize import costfn
+    from core.optimize.loss import LossConfig, flux_norm, ml_loss
+    rng = np.random.default_rng(5)
+    for _ in range(20):
+        mu = rng.choice([-1.0, 1.0], 4) * rng.uniform(1.0, 40.0, 4)
+        delta = rng.uniform(0.0, 6.0, 4)
+        sig = rng.uniform(0.5, 4.0, 4)
+        for kw in ({}, {"abs_mag": False}, {"mag_trend_coef": 0.7}):
+            native = LossConfig(mag_type="ratio", **kw)
+            block = LossConfig(mag_type="ratio", loss_block=CodeBlock(
+                source=costfn.LEGACY_POINT_SOURCE), **kw)
+            a = ml_loss(delta, mu, _RATIO, _RATIO_ERR, sig, native)
+            b = ml_loss(delta, mu, _RATIO, _RATIO_ERR, sig, block)
+            assert a == b, (kw, a, b)                     # bit-identical
+        hand = ml_loss(delta, mu, _RATIO, _RATIO_ERR, sig, LossConfig(
+            loss_block=CodeBlock(source=_HAND_BLOCK)))    # mag_type left 'abs'
+        new = ml_loss(delta, mu, _RATIO, _RATIO_ERR, sig, LossConfig(
+            mag_type="ratio",
+            loss_block=CodeBlock(source="Loss = chi2_pos + chi2_mag\n")))
+        assert math.isclose(hand, new, rel_tol=1e-13), (hand, new)
+        # ... and the hand-written block is itself unaffected by the key
+        hand_r = ml_loss(delta, mu, _RATIO, _RATIO_ERR, sig, LossConfig(
+            mag_type="ratio", loss_block=CodeBlock(source=_HAND_BLOCK)))
+        assert hand_r == hand
+
+    mu = np.array([-9.1, 12.4, -22.0, 2.0])
+    zero, one = np.zeros(4), np.ones(4)
+    probe = CodeBlock(source=(
+        "assert mag_type == 'ratio'\n"
+        "assert pred_mag[0] == -9.1 and pred_img3_mag == -22.0\n"
+        "Loss = mag_norm + 0 * float(np.sum(chi2_mag_img)) - 0 * chi2_mag\n"))
+    got = ml_loss(zero, mu, _RATIO, _RATIO_ERR, one,
+                  LossConfig(mag_type="ratio", loss_block=probe))
+    assert got == flux_norm(mu, _RATIO, _RATIO_ERR)
+    per = CodeBlock(source="Loss = float(np.sum(chi2_mag_img)) - chi2_mag\n")
+    assert abs(ml_loss(zero, mu, _RATIO, _RATIO_ERR, one,
+                       LossConfig(mag_type="ratio", loss_block=per))) < 1e-9
+    # under the default the two new variables are inert
+    inert = CodeBlock(source="Loss = mag_norm + (1.0 if mag_type == 'abs' else 99.0)\n")
+    assert ml_loss(zero, mu, _RATIO, _RATIO_ERR, one,
+                   LossConfig(loss_block=inert)) == 2.0
+    assert costfn.dry_run(probe.__class__(source="Loss = chi2_mag * mag_norm\n")) >= 0.0
+
+
+def test_mag_type_default_is_untouched_and_config_plumbing():
+    from core.optimize.loss import LossConfig, ml_loss
+    # 'abs' is the dataclass default and the meaning of an absent key
+    assert LossConfig().mag_type == "abs"
+    cfg = _cfg()
+    assert "mag_type" not in cfg.obs and "mag_type" not in cfg.applied_defaults
+    assert LossConfig.from_cfg(cfg).mag_type == "abs"
+    # kept out of repr (the checkpoint fingerprints hash repr(loss_cfg)), but
+    # two configs that differ in it are different configs
+    assert "mag_type" not in repr(LossConfig(mag_type="ratio"))
+    assert repr(LossConfig(mag_type="ratio")) == repr(LossConfig())
+    assert LossConfig(mag_type="ratio") != LossConfig()
+    # the explicit default is the same arithmetic, bit for bit
+    rng = np.random.default_rng(11)
+    for _ in range(10):
+        mu = rng.choice([-1.0, 1.0], 4) * rng.uniform(1.0, 40.0, 4)
+        obs_mu = rng.choice([-1.0, 1.0], 4) * rng.uniform(1.0, 40.0, 4)
+        err = rng.uniform(0.5, 3.0, 4)
+        delta = rng.uniform(0.0, 6.0, 4)
+        sig = rng.uniform(0.5, 4.0, 4)
+        for kw in ({}, {"abs_mag": False}, {"mag_trend_coef": 0.4}):
+            assert (ml_loss(delta, mu, obs_mu, err, sig, LossConfig(**kw))
+                    == ml_loss(delta, mu, obs_mu, err, sig,
+                               LossConfig(mag_type="abs", **kw)))
+
+    # .dat plumbing: an observation key, case-insensitive value, UPPER alias
+    for line, want in (("mag_type = 'ratio'", "ratio"), ("mag_type = 'abs'", "abs"),
+                       ("MAG_TYPE = 'Ratio'", "ratio"), ("mag_type = \"RATIO\"", "ratio")):
+        c, issues = lint_text(TEST_CFG + line + "\n", backend="cpu",
+                              with_defaults=True)
+        assert not any(i.is_error for i in issues), [str(i) for i in issues]
+        assert "mag_type" in c.obs and "mag_type" not in c.algorithm
+        assert LossConfig.from_cfg(c).mag_type == want, line
+
+
+def test_mag_type_ratio_end_to_end_on_every_scoring_entry():
+    """One ratio config, scored through point_source_loss / Objective /
+    calcimage-style evaluation and fitted by the optimizer."""
+    from core.optimize.loss import LossConfig
+    from core.optimize.objective import Objective, point_source_loss
+    true_mu = np.array([-35.6, 15.7, -7.5, 9.1])
+    ratios = np.abs(true_mu) / 35.6                       # image 1 = 1
+    errs = [0.002, 0.002, 0.002, 0.002]
+    text = (TEST_CFG
+            .replace("obs_magnifications_list = [-35.6, 15.7, -7.5, 9.1]",
+                     f"obs_magnifications_list = {[float(r) for r in ratios]}")
+            .replace("obs_mag_errors_list = [2.1, 1.3, 1.0, 1.1]",
+                     f"obs_mag_errors_list = {errs}")
+            + "mag_type = 'ratio'\n")
+    cfg, issues = lint_text(text, backend="cpu", with_defaults=True)
+    assert not any(i.is_error for i in issues), [str(i) for i in issues]
+    assert not [i for i in issues if i.code.startswith("ratio_")]
+    obs = build_obs(cfg)
+    lc = LossConfig.from_cfg(cfg)
+    assert lc.mag_type == "ratio"
+    # the model magnifications are 5x "the truth": only their ratios are right
+    backend = FakeBackend(obs.positions, 5.0 * true_mu)
+    images = [(x, y, m) for (x, y), m in zip(obs.positions, 5.0 * true_mu)]
+    assert point_source_loss(images, obs, lc) < 1e-18
+    assert point_source_loss([(x, y, 3.0 * m) for x, y, m in images], obs, lc) < 1e-18
+    abs_lc = LossConfig.from_cfg(_cfg())
+    assert point_source_loss(images, obs, abs_lc) > 1e4    # ratios read as |mu|
+
+    p = OptProblem(cfg)
+    obj = Objective(p, obs, lc, backend)
+    assert obj([0.03, 6.0, -0.25, 0.0]) < 1e-9
+    # the mass residual of the fake model is additive, so it breaks the ratios
+    assert obj([0.03, 6.6, -0.25, 0.0]) > 1.0
+
+    result = optimize(
+        cfg, backend=backend,
+        de_overrides={"maxiter": 300, "popsize": 20, "seed": 0,
+                      "polish": True, "early_stopping": True,
+                      "early_stop_patience": 25},
+        record_population=False,
+    )
+    assert result.loss < 1e-3, f"loss={result.loss}"
+    assert abs(result.fitted["source_x"] - 0.03) < 5e-3
+    assert abs(math.log10(result.fitted["point1.mass"]) - 6.0) < 0.1
+
+
+# --------------------------------------------------------------------------- #
 # runner
 # --------------------------------------------------------------------------- #
 

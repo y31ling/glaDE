@@ -429,6 +429,37 @@ def test_mag_trend_round_scoping():
     assert cfg.algorithm["mag_trend_coef"] == 0.5
 
 
+def test_mag_type_reaches_every_round():
+    """mag_type is an observation key: every round config is a copy of the
+    full config, so all three rounds score flux ratios (free normalisation)."""
+    from core.optimize.loss import LossConfig
+    text = (_BASE
+            .replace("obs_magnifications_list = [-35.6, 15.7, -7.5, 9.1]",
+                     "obs_magnifications_list = [1.0, 0.441, 0.2107, 0.2556]")
+            .replace("obs_mag_errors_list = [2.1, 1.3, 1.0, 1.1]",
+                     "obs_mag_errors_list = [0.059, 0.0365, 0.0281, 0.0309]")
+            + "mag_type = 'ratio'\n" + _FT_LINE + _COMPS)
+    cfg, _ = _cfg(text)
+    spec, errors, _ = resolve_fine_tuning(cfg)
+    assert spec is not None and not errors
+    c1 = build_round1_config(cfg, spec)
+    p1 = OptProblem(c1)
+    truth_by_label = {"source_x": TRUTH["source_x"],
+                      "sie1.sigma": TRUTH["sigma"], "sie1.x": TRUTH["sie_x"]}
+    seed = np.asarray([math.log10(truth_by_label[d.label]) if d.log
+                       else truth_by_label[d.label] for d in p1.dims])
+    c2 = build_round2_config(cfg, spec, p1.dims, seed)
+    c3 = build_round3_config(cfg, spec, {("source", "source_x"): 0.05,
+                                         ("comp_param", 1, 0): 210.0,
+                                         ("comp_param", 1, 1): 0.03,
+                                         ("comp_param", 2, 0): 1e6,
+                                         ("comp_param", 2, 1): -0.25,
+                                         ("comp_param", 2, 2): 0.0})
+    for c in (cfg, c1, c2, c3):
+        assert c.obs["mag_type"] == "ratio"
+        assert LossConfig.from_cfg(c).mag_type == "ratio"
+
+
 def test_mag_trend_14_tuple_per_round():
     """The 14-tuple carries a per-round mag_trend_coef after each round's B;
     it OVERRIDES the standalone key inside the pipeline. Round 2/3 > 0 is an

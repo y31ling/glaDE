@@ -109,11 +109,20 @@ def plot_triptych(img_numbers, delta_pos_mas, sigma_pos_mas,
                   output_file: str = "triptych.png",
                   suptitle: str = "GLADE result",
                   show_2sigma: bool = False,
-                  abs_mag: bool = True):
+                  abs_mag: bool = True,
+                  mag_type: str = "abs",
+                  ratio_ref: Optional[int] = None):
     """Render and save the 3-panel result figure. Returns ``output_file``.
 
     ``abs_mag`` mirrors the loss convention: the magnification panel shows
     |mu| (all bars upward from 0); ``False`` keeps the signed values.
+
+    ``mag_type = 'ratio'`` relabels that panel for flux-ratio data: the caller
+    passes the model values already multiplied by the fitted normalisation
+    (``N * mu``, see :func:`core.optimize.loss.flux_norm`), so the bars are in
+    the units of the observed ratios. ``ratio_ref`` is the NUMBER (as in
+    ``img_numbers``) of the reference image -- the one whose ratio is 1 --
+    and is named on the axis; ``None`` when no image is the unit.
     """
     img_numbers = np.asarray(img_numbers)
     delta_pos_mas = np.asarray(delta_pos_mas, dtype=float)
@@ -147,21 +156,35 @@ def plot_triptych(img_numbers, delta_pos_mas, sigma_pos_mas,
     ma = np.asarray(mu_at_obs_pred, dtype=float)
     if abs_mag:
         mo, mp, ma = np.abs(mo), np.abs(mp), np.abs(ma)
+    if mag_type == "ratio":
+        # flux ratios against the normalised model fluxes N * mu
+        lab_obs = "ratio_obs"
+        lab_pred = "N·|μ_pred|" if abs_mag else "N·μ_pred"
+        lab_at = "N·|μ@obs|" if abs_mag else "N·μ@obs"
+        ylabel = ("Flux ratio" if ratio_ref is None
+                  else f"Flux ratio (image {int(ratio_ref)} = 1)")
+        title = "Flux ratio"
+    else:
+        lab_obs = "|μ_obs|" if abs_mag else "μ_obs"
+        lab_pred = "|μ_pred|" if abs_mag else "μ_pred"
+        lab_at = "|μ@obs|" if abs_mag else "μ@obs"
+        ylabel = "|μ|" if abs_mag else "μ"
+        title = "Magnification"
     ax.bar(idx - w, mo, width=w,
            yerr=_err_bars(mu_obs_err), capsize=3,
-           label="|μ_obs|" if abs_mag else "μ_obs",
+           label=lab_obs,
            color="skyblue", edgecolor="black", linewidth=1.5)
     ax.bar(idx, mp, width=w, hatch="//",
-           label="|μ_pred|" if abs_mag else "μ_pred",
+           label=lab_pred,
            color="lightgreen", edgecolor="black", linewidth=1.5)
     ax.errorbar(idx + w, ma, fmt="o", markersize=8,
-                label="|μ@obs|" if abs_mag else "μ@obs",
+                label=lab_at,
                 color="red", linewidth=2)
     ax.set_xticks(idx)
     ax.set_xticklabels([str(int(i)) for i in img_numbers])
     ax.set_xlabel("Image Number", fontsize=12, fontweight="bold")
-    ax.set_ylabel("|μ|" if abs_mag else "μ", fontsize=12, fontweight="bold")
-    ax.set_title("Magnification", fontsize=12, fontweight="bold")
+    ax.set_ylabel(ylabel, fontsize=12, fontweight="bold")
+    ax.set_title(title, fontsize=12, fontweight="bold")
     if abs_mag:
         ax.set_ylim(bottom=0.0)
     ax.grid(True, linestyle=":", linewidth=0.8, alpha=0.7)

@@ -763,23 +763,17 @@ class _Translation:
                 kind = ("the flux column is the magnification itself "
                         "(chi2_usemag -1)")
             elif usemag == 0:
-                body += [
-                    "# fluxes: glafic fits one free normalisation to all images",
-                    "use = matched & (obs_mag_err < 1e29)",
-                    "w = 1.0 / obs_mag_err[use] ** 2",
-                    "mu = np.abs(pred_mag[use])",
-                    "flux = np.abs(obs_mag[use])",
-                    "den = np.sum(w * mu * mu)",
-                    "norm = np.sum(w * flux * mu) / den if den > 0 else 0.0",
-                    "chi2_flux = np.sum(w * (flux - norm * mu) ** 2)"]
-                total.append("chi2_flux")
-                kind = ("the flux column has a free normalisation "
-                        "(chi2_usemag 0)")
+                # relative fluxes with one free normalisation is GLADE's own
+                # mag_type = 'ratio' (render_point_obs writes the key next to
+                # the arrays): chi2_mag is then sum(w (|f| - N |mu|)^2) with
+                # N = sum(w |f| |mu|) / sum(w mu^2), glafic's formula
+                total.append("chi2_mag")
+                keys.append("abs_mag = True")
+                kind = ("the flux column holds relative fluxes with a free "
+                        "normalisation (chi2_usemag 0 -> mag_type = 'ratio')")
                 self.note("fluxes are in the observation file's own units "
                           "and are fitted with a free normalisation, as in "
-                          "glafic; the magnification panel of the result "
-                          "figure therefore compares raw fluxes with "
-                          "magnifications")
+                          "glafic (mag_type = 'ratio' in the observations)")
             else:
                 body += [
                     "# magnitudes: glafic fits one free zero point to all images",
@@ -858,8 +852,13 @@ class _Translation:
         out += ["",
                 f"obs_positions_mas_list = {pos}",
                 f"obs_magnifications_list = {flux}",
-                f"obs_mag_errors_list = {sflux}",
-                f"obs_pos_sigma_mas_list = {spos}"]
+                f"obs_mag_errors_list = {sflux}"]
+        if (int(self._sec("chi2_usemag", 0)) == 0
+                and any(im[4] > 0 for im in obs.images)):
+            # glafic's chi2_usemag 0: the flux column is relative fluxes
+            out.append("mag_type = 'ratio'        # relative fluxes, one free "
+                       "normalisation (glafic chi2_usemag 0)")
+        out += [f"obs_pos_sigma_mas_list = {spos}"]
         td = obs.td if len(obs.td) == len(obs.images) else []
         n_td = sum(1 for t in td if t[1] > 0)
         if n_td:
@@ -1043,12 +1042,20 @@ def glade_to_glafic(cfg: GladeConfig, command: bool = True,
 
     The ``base_name`` ties the in-model filenames to what the caller writes:
     ``readobs_point <base_name>_obs.dat`` and ``parprior <base_name>_prior.dat``.
+
+    An optimizing model also states how glafic must read the flux column, so
+    that its chi2 is GLADE's own: ``chi2_usemag 0`` (relative fluxes, one free
+    normalisation) for ``mag_type = 'ratio'``, ``chi2_usemag -1`` (the column
+    is the magnification) for the default ``'abs'``. Left unset, glafic's
+    default 0 would score magnifications as relative fluxes.
     """
     model = _glade_to_model(cfg)
     has_obs = "obs_positions_mas_list" in cfg.obs
     do_opt = bool(model.ranges) or bool(model.hvary)
 
-    obs_text = render_glafic_obs(_glade_to_obs(cfg)) if has_obs else ""
+    # the legacy start_obs artifact keeps its historical flag column (0)
+    obs_text = (render_glafic_obs(_glade_to_obs(cfg, parity=False))
+                if has_obs else "")
     constraint_text = ""
     prior_text = ""
     if do_opt:
@@ -1061,6 +1068,8 @@ def glade_to_glafic(cfg: GladeConfig, command: bool = True,
             constraint_text = render_glafic_point_constraint(
                 _glade_to_obs(cfg), center_offset=_center_offset(cfg))
             model.point_constraint_file = f"{base_name}_obs.dat"
+            ratio = schema.normalize_mag_type(cfg.obs.get("mag_type")) == "ratio"
+            model.secondary["chi2_usemag"] = 0 if ratio else -1
 
     return {"model": render_glafic_input(model, command=command),
             "obs": obs_text, "constraint": constraint_text,
@@ -1176,22 +1185,45 @@ def _glade_to_model(cfg: GladeConfig) -> GlaficModel:
     )
 
 
-def _glade_to_obs(cfg: GladeConfig) -> GlaficObs:
+def _glade_to_obs(cfg: GladeConfig, parity: bool = True) -> GlaficObs:
+    """The observed images as glafic rows.
+
+    With ``parity`` (the readobs_point constraint file) the flag of a row is
+    ``obs_parity_list`` when the config has one (a glafic file's own column,
+    round-tripped), else the sign of the value when the loss compares signs
+    (``abs_mag = False``), else ``0``: under the default ``abs_mag = True``
+    -- and for flux ratios -- a sign carries no parity constraint. Without
+    it every flag is 0. A GLADE "not a constraint" error (``>= 1e29``) goes
+    back to glafic's spelling of it, a sigma of 0.
+    """
     obs = cfg.obs
     positions_mas = obs["obs_positions_mas_list"]
     mags = obs.get("obs_magnifications_list", [0.0] * len(positions_mas))
     merr = obs.get("obs_mag_errors_list", [0.0] * len(positions_mas))
     spos = obs.get("obs_pos_sigma_mas_list", [0.0] * len(positions_mas))
+    flags = obs.get("obs_parity_list") if parity else None
+    signed = parity and not bool(cfg.algorithm.get("abs_mag", True))
     x_sign = -1.0 if obs.get("obs_x_flip", False) else 1.0
+
+    def sigma(values, i, scale=1.0) -> float:
+        v = float(values[i]) if i < len(values) else 0.0
+        return 0.0 if v >= 0.1 * UNUSED_SIGMA else v * scale
 
     images = []
     for i, (xm, ym) in enumerate(positions_mas):
+        mag = float(mags[i]) if i < len(mags) else 0.0
+        if isinstance(flags, list) and i < len(flags):
+            flag = int(flags[i])
+        elif signed:
+            flag = -1 if mag < 0 else (1 if mag > 0 else 0)
+        else:
+            flag = 0
         images.append((
             x_sign * float(xm) / 1000.0,   # arcsec
             float(ym) / 1000.0,
-            float(mags[i]) if i < len(mags) else 0.0,
-            float(spos[i]) / 1000.0 if i < len(spos) else 0.0,  # arcsec
-            float(merr[i]) if i < len(merr) else 0.0,
-            0,
+            mag,
+            sigma(spos, i, 1.0 / 1000.0),  # arcsec
+            sigma(merr, i),
+            flag,
         ))
     return GlaficObs(zs=_scalar(cfg.redshifts, "source_z", 0.409), images=images)

@@ -84,16 +84,19 @@ POINT_VARIABLES: tuple[Variable, ...] = (
     Variable("chi2_pos", "sum over matched images of (delta_pos / obs_pos_sigma)^2",
              "匹配像的 (delta_pos / obs_pos_sigma)^2 之和"),
     Variable("chi2_mag", "sum of ((mu_pred - mu_obs) / obs_mag_err)^2; |mu| on both "
-             "sides when abs_mag = True (default)",
-             "((mu_pred - mu_obs) / obs_mag_err)^2 之和；abs_mag = True（默认）时两边取 |mu|"),
+             "sides when abs_mag = True (default). Under mag_type = 'ratio' mu_pred is "
+             "mag_norm * mu and mu_obs the flux ratio",
+             "((mu_pred - mu_obs) / obs_mag_err)^2 之和；abs_mag = True（默认）时两边取 |mu|。"
+             "mag_type = 'ratio' 时 mu_pred 为 mag_norm * mu，mu_obs 为流量比"),
     Variable("penalty", "legacy over-tolerance term: sum over images with delta_pos > "
              "obs_pos_sigma of LOSS_PENALTY_PL * delta_pos",
              "旧版超容差罚项：对 delta_pos > obs_pos_sigma 的像求和 LOSS_PENALTY_PL * delta_pos"),
     Variable("mag_trend", "mag_trend_coef * mag_trend_raw (the one-sided |mu| headroom "
              "prior; 0 when mag_trend_coef = 0)",
              "mag_trend_coef * mag_trend_raw（单侧 |mu| 余量先验；mag_trend_coef = 0 时为 0）"),
-    Variable("mag_trend_raw", "sum of max(0, |mu_pred| - |mu_obs|) over matched images",
-             "匹配像的 max(0, |mu_pred| - |mu_obs|) 之和"),
+    Variable("mag_trend_raw", "sum of max(0, |mu_pred| - |mu_obs|) over matched images "
+             "(mu_pred = mag_norm * mu under mag_type = 'ratio')",
+             "匹配像的 max(0, |mu_pred| - |mu_obs|) 之和（mag_type = 'ratio' 时 mu_pred = mag_norm * mu）"),
     Variable("LOSS_COEF_A", ".dat key LOSS_COEF_A (default 4); fine_tuning legacy tuples "
              "override it per round", ".dat 键 LOSS_COEF_A（默认 4）；旧式 fine_tuning 元组按轮覆盖"),
     Variable("LOSS_COEF_B", ".dat key LOSS_COEF_B (default 1)", ".dat 键 LOSS_COEF_B（默认 1）"),
@@ -101,6 +104,13 @@ POINT_VARIABLES: tuple[Variable, ...] = (
              ".dat 键 LOSS_PENALTY_PL（默认 10000）"),
     Variable("mag_trend_coef", ".dat key mag_trend_coef (default 0)", ".dat 键 mag_trend_coef（默认 0）"),
     Variable("abs_mag", ".dat key abs_mag (True/False)", ".dat 键 abs_mag（True/False）"),
+    Variable("mag_type", ".dat key mag_type: 'abs' (obs_mag are magnifications) or "
+             "'ratio' (obs_mag are flux ratios)",
+             ".dat 键 mag_type：'abs'（obs_mag 是放大率）或 'ratio'（obs_mag 是流量比）"),
+    Variable("mag_norm", "the free flux normalisation N of mag_type = 'ratio', solved for "
+             "this candidate (model flux ratio = mag_norm * |pred_mag|); 1.0 under 'abs'",
+             "mag_type = 'ratio' 下为本候选解出的自由流量归一化 N（模型流量比 = "
+             "mag_norm * |pred_mag|）；'abs' 下为 1.0"),
     Variable("n_img", "number of observed images", "观测像数"),
     Variable("n_pred", "number of predicted images matched to observed ones",
              "与观测像匹配上的预测像数"),
@@ -113,14 +123,16 @@ POINT_VARIABLES: tuple[Variable, ...] = (
              "观测像 x [arcsec]，引擎坐标系（已应用 obs_x_flip）", "array"),
     Variable("obs_pos_y", "observed image y [arcsec]", "观测像 y [arcsec]", "array"),
     Variable("obs_pos_sigma", "observed position 1-sigma [mas]", "观测位置 1σ [mas]", "array"),
-    Variable("obs_mag", "observed magnification (signed as written in the .dat)",
-             "观测放大率（按 .dat 中的符号）", "array"),
+    Variable("obs_mag", "observed magnification (signed as written in the .dat); the "
+             "flux ratio under mag_type = 'ratio'",
+             "观测放大率（按 .dat 中的符号）；mag_type = 'ratio' 时为流量比", "array"),
     Variable("obs_mag_err", "observed magnification 1-sigma", "观测放大率 1σ", "array"),
     Variable("pred_pos_x", "matched predicted image x [arcsec] (+center_offset; NaN if unmatched)",
              "匹配的预测像 x [arcsec]（含 center_offset；未匹配为 NaN）", "array"),
     Variable("pred_pos_y", "matched predicted image y [arcsec]", "匹配的预测像 y [arcsec]", "array"),
-    Variable("pred_mag", "matched predicted magnification, signed (Sigma|mu| when audited)",
-             "匹配的预测放大率，带符号（审计时为 Σ|mu|）", "array"),
+    Variable("pred_mag", "matched predicted magnification, signed (Sigma|mu| when audited); "
+             "always the model's own mu, never multiplied by mag_norm",
+             "匹配的预测放大率，带符号（审计时为 Σ|mu|）；始终是模型自己的 mu，不乘 mag_norm", "array"),
     Variable("delta_pos", "|pred - obs| separation [mas]", "预测-观测距离 [mas]", "array"),
     Variable("delta_x", "pred_x - obs_x [mas]", "pred_x - obs_x [mas]", "array"),
     Variable("delta_y", "pred_y - obs_y [mas]", "pred_y - obs_y [mas]", "array"),
@@ -563,16 +575,25 @@ def point_env(cfg, delta_pos_mas, pred_mag, obs_mag, obs_mag_err,
 
     chi2_pos_terms = (delta / sigma) ** 2
     chi2_pos = float(np.sum(chi2_pos_terms))
+    # mag_type 'ratio': the data are flux ratios, compared with N * mu (one
+    # free normalisation per candidate) -- the same arithmetic as ml_loss
+    mag_type = getattr(cfg, "mag_type", "abs")
+    mag_norm = 1.0
+    pred_cmp = pred_raw
+    if mag_type == "ratio":
+        from .loss import flux_norm
+        mag_norm = flux_norm(pred_raw, obs_raw, err)
+        pred_cmp = pred_raw * mag_norm
     if cfg.abs_mag:
-        pred = np.abs(pred_raw)
+        pred = np.abs(pred_cmp)
         obs_m = np.abs(obs_raw)
     else:
-        pred, obs_m = pred_raw, obs_raw
+        pred, obs_m = pred_cmp, obs_raw
     chi2_mag_terms = ((pred - obs_m) / err) ** 2
     chi2_mag = float(np.sum(chi2_mag_terms))
     over = delta > sigma
     penalty = float(np.sum(cfg.penalty_pl * delta[over])) if np.any(over) else 0.0
-    excess = np.abs(pred_raw) - np.abs(obs_raw)
+    excess = np.abs(pred_cmp) - np.abs(obs_raw)
     trend_raw = float(np.sum(np.maximum(0.0, excess)))
     trend = cfg.mag_trend_coef * trend_raw if cfg.mag_trend_coef > 0.0 else 0.0
 
@@ -612,6 +633,7 @@ def point_env(cfg, delta_pos_mas, pred_mag, obs_mag, obs_mag_err,
         "LOSS_COEF_A": float(cfg.coef_a), "LOSS_COEF_B": float(cfg.coef_b),
         "LOSS_PENALTY_PL": float(cfg.penalty_pl),
         "mag_trend_coef": float(cfg.mag_trend_coef), "abs_mag": bool(cfg.abs_mag),
+        "mag_type": mag_type, "mag_norm": float(mag_norm),
         "n_img": n_img, "n_pred": n_pred, "n_missing": n_img - n_pred,
         "missing_img_penalty": float(cfg.missing_img_penalty),
         "obs_pos_x": o_pos[:, 0].copy(), "obs_pos_y": o_pos[:, 1].copy(),
@@ -676,6 +698,7 @@ class _DryPointCfg:
     penalty_pl = 10000.0
     missing_img_penalty = 0.0
     abs_mag = True
+    mag_type = "abs"
     mag_trend_coef = 0.0
 
 
