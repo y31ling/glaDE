@@ -157,7 +157,7 @@ print("=" * 70)
 # 支持 sie（SIE 模型）和 anfw（轴对称 NFW）两种主透镜类型。
 # 留空字符串 "" 则使用下方内置的 SIE 默认参数。
 # 示例: BASELINE_LENS_DIR = "work/SN_2Sersic_NFW"
-BASELINE_LENS_DIR = '/home/luukiaun/glafic251018/work/glade/legacy/v_pointmass_extend/bestfit_default'
+BASELINE_LENS_DIR = ""
 
 # ==================== 1. 约束条件配置 ====================
 CONSTRAINT_SIGMA = 1

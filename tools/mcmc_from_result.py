@@ -147,7 +147,7 @@ MCMC_KING_C_MAX     = 5.0        # c=log10(rt/rc) 上限
 # ║                      工具函数                                        ║
 # ╚══════════════════════════════════════════════════════════════════════╝
 
-def find_glafic_bin(default='/home/luukiaun/glafic251018/glafic2/glafic'):
+def find_glafic_bin(default=os.path.join(GLADE_ROOT, 'glafic2', 'glafic')):
     if os.path.isfile(default) and os.access(default, os.X_OK):
         return default
     try:

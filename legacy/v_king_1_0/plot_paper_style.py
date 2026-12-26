@@ -434,13 +434,9 @@ def plot_king_profiles(
     """
     import sys
     import os
-    sys.path.insert(0, '/home/luukiaun/glafic251018/glafic2/python')
-    os.environ.setdefault(
-        'LD_LIBRARY_PATH',
-        '/home/luukiaun/glafic251018/gsl-2.8/.libs:'
-        '/home/luukiaun/glafic251018/fftw-3.3.10/.libs:'
-        '/home/luukiaun/glafic251018/cfitsio-4.6.2/.libs'
-    )
+    # 使用 GLADE 自带的 glafic
+    here = os.path.dirname(os.path.abspath(__file__))
+    sys.path.insert(0, os.path.abspath(os.path.join(here, '..', '..', 'glafic2', 'python')))
     import glafic
 
     r_arr = np.logspace(np.log10(r_min), np.log10(r_max), n_r)

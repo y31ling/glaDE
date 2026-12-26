@@ -59,7 +59,7 @@ MCMC_PERTURBATION = 0.01     # 初始扰动幅度
 ## 运行
 
 ```bash
-cd /home/luukiaun/glafic251018/work/v_p_jaffe_2.0
+cd legacy/v_p_jaffe_2_0
 chmod +x run.sh
 ./run.sh
 ```

@@ -113,7 +113,7 @@ lens_params = {
 
 
 def find_folder(folder_name):
-    """在 glafic251018 目录中查找指定文件夹"""
+    """在 GLAFIC_BASE 目录中查找指定文件夹"""
     # 直接路径
     direct_path = os.path.join(GLAFIC_BASE, folder_name)
     if os.path.isdir(direct_path):

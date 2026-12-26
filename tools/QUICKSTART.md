@@ -25,7 +25,7 @@ python tools/run_glafic.py <你的结果文件夹>
 
 ```bash
 # 假设你刚完成优化，结果在 260327_0123 文件夹
-cd /home/luukiaun/glafic251018/work/glade
+cd /path/to/glade
 python tools/run_glafic.py 260327_0123
 ```
 
@@ -34,7 +34,7 @@ python tools/run_glafic.py 260327_0123
 ======================================================================
 Run GLAFIC Tool
 ======================================================================
-文件夹: /home/luukiaun/glafic251018/260327_0123
+文件夹: /path/to/glade/260327_0123
 参数文件: v_nfw_2_0_best_params.txt
 模型类型: nfw
 Sub-halos 数量: 2
@@ -43,7 +43,7 @@ Sub-halo 参数:
   NFW 1: x=0.266035, y=0.000427, M=1.234e+06, c=15.50
   NFW 3: x=-0.238324, y=0.227270, M=5.678e+05, c=20.30
 
-输出目录: /home/luukiaun/glafic251018/260327_0123
+输出目录: /path/to/glade/260327_0123
 
 生成 glafic 输入文件...
   ✅ 输入文件已生成: glafic_run_input.dat
@@ -119,8 +119,7 @@ python tools/mcmc_from_result.py results/my_run --nsteps 2000
 **Q: 如何找到我的结果文件夹？**
 
 A: 结果文件夹通常在：
-- `work/glade/results/`
-- `/home/luukiaun/glafic251018/results/`
+- GLADE 目录下的 `results/`
 - 或运行优化时创建的时间戳文件夹（如 `260327_0123`）
 
 **Q: 如果文件夹中没有 best_params.txt 怎么办？**

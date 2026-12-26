@@ -22,12 +22,6 @@ import argparse
 _GLADE_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 sys.path.insert(0, os.path.join(_GLADE_ROOT, '..', '..', 'glafic2', 'python'))
 
-os.environ.setdefault('LD_LIBRARY_PATH', ':'.join([
-    '/home/luukiaun/glafic251018/gsl-2.8/.libs',
-    '/home/luukiaun/glafic251018/fftw-3.3.10/.libs',
-    '/home/luukiaun/glafic251018/cfitsio-4.6.2/.libs',
-]))
-
 import glafic
 import numpy as np
 import matplotlib

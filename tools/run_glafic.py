@@ -86,8 +86,7 @@ def find_glafic_bin():
     """查找 glafic 可执行文件"""
     candidates = [
         os.path.join(GLADE_ROOT, 'glafic2', 'glafic'),
-        os.path.join(GLAFIC_BASE, 'glafic2', 'glafic'),
-        '/home/luukiaun/glafic251018/glafic2/glafic'
+        os.path.join(GLAFIC_BASE, 'glafic2', 'glafic')
     ]
     
     for path in candidates:

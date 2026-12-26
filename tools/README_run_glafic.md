@@ -38,7 +38,7 @@ python run_glafic.py <folder_path>
 ### 示例1: 基本使用
 
 ```bash
-cd /home/luukiaun/glafic251018/work/glade
+cd /path/to/glade
 python tools/run_glafic.py /path/to/results/folder
 ```
 
@@ -60,8 +60,8 @@ python tools/run_glafic.py results/nfw/260120_0344 --prefix my_test --verbose
 - 当前目录
 - glade 根目录
 - glade/results 目录
-- glafic251018 根目录
-- glafic251018/results 目录
+- glade 往上两级的目录
+- 上述目录下的 results 目录
 
 ```bash
 # 这些都可以工作
@@ -114,7 +114,7 @@ python tools/run_glafic.py ../260125_0419
 ======================================================================
 Run GLAFIC Tool
 ======================================================================
-文件夹: /home/luukiaun/glafic251018/260125_0419
+文件夹: /path/to/glade/260125_0419
 参数文件: v_p_jaffe_1_0_best_params.txt
 模型类型: p_jaffe
 Sub-halos 数量: 3
@@ -124,13 +124,13 @@ Sub-halo 参数:
   Jaffe 3: x=-0.221212, y=0.193302, σ=8.21, a=54.11mas, rco=3.02mas
   Jaffe 4: x=0.143034, y=0.286894, σ=6.19, a=4.06mas, rco=0.16mas
 
-输出目录: /home/luukiaun/glafic251018/260125_0419
+输出目录: /path/to/glade/260125_0419
 
 生成 glafic 输入文件...
   ✅ 输入文件已生成: test_jaffe_input.dat
 
 运行 glafic...
-  glafic 路径: /home/luukiaun/glafic251018/glafic2/glafic
+  glafic 路径: /path/to/glade/glafic2/glafic
   输入文件: test_jaffe_input.dat
   ✅ glafic 运行成功
 

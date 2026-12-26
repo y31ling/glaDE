@@ -46,12 +46,12 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 import matplotlib.gridspec as gridspec
 
-sys.path.insert(0, '/home/luukiaun/glafic251018/glafic2/python')
-os.environ['LD_LIBRARY_PATH'] = (
-    '/home/luukiaun/glafic251018/gsl-2.8/.libs:'
-    '/home/luukiaun/glafic251018/fftw-3.3.10/.libs:'
-    '/home/luukiaun/glafic251018/cfitsio-4.6.2/.libs'
-)
+# 使用 GLADE 自带的 glafic
+GLADE_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
+sys.path.insert(0, GLADE_ROOT)
+from runtime_env import setup_runtime_env  # noqa: E402
+setup_runtime_env(GLADE_ROOT)
+sys.path.insert(0, os.path.join(GLADE_ROOT, 'glafic2', 'python'))
 import glafic
 
 # ══════════════════════════════════════════════════════════════════
@@ -371,7 +371,7 @@ def write_crit(prefix, kM=None, kx=None, ky=None, krc=None, kc=None):
               "start_command", f"writecrit {ZS}", "quit"]
     with tempfile.NamedTemporaryFile('w', suffix='.input', delete=False) as f:
         f.write('\n'.join(lines)); tmp = f.name
-    subprocess.run(['/home/luukiaun/glafic251018/glafic2/glafic', tmp],
+    subprocess.run([os.path.join(GLADE_ROOT, 'glafic2', 'glafic'), tmp],
                    capture_output=True, timeout=30)
     os.unlink(tmp)
 

@@ -201,14 +201,10 @@ EMAIL_to_Oguri.txt
 
 # ==================== V0.8.0-Crave ====================
 # GLADE's own outputs never ship: reproduction/validation experiment trees,
-# wide-prior MCMC working files, watchdog logs and the cal-server mirrors.
+# wide-prior MCMC working files and watchdog logs.
 experiments/
 wide/
 logs/
-exception/lai/
-exception/report/
-exception/mcmc_server_backup/
-exception/result.txt
 # Research reports produced WITH GLADE (kept local, like the V0.5.1 dev notes).
 manual/Img4_Demagnification_Impossibility_zh.md
 manual/Microimage_Blind_Spot_External_Survey_zh.md
@@ -219,11 +215,8 @@ deploy/
 
 # ==================== V0.8.3 ====================
 # exception/ is the research workspace (studies run WITH GLADE: chains, scans,
-# reports -- tens of GB). Nothing in it ships except the two reproduction
-# cases already in git.
-exception/*
-!exception/nfwsersic_lens_sersic_source.input
-!exception/stripe_repro/
+# reports -- tens of GB). Nothing in it ships.
+exception/
 # Study- and machine-specific scripts (the iPTF16geu photometry searches, the
 # report-figure chain analyses, the rented-server queue and watchdog). They
 # depend on the ignored trees above, so they stay local like tools/MCMC_GPU.py.

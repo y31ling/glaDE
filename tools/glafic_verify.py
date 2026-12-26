@@ -104,8 +104,7 @@ CENTER_OFFSET_X  = (-1 if OBS_X_FLIP else 1) * CENTER_OFFSET_X
 # ---------------------------------------------------------------------------
 def find_glafic_bin():
     for p in (GLADE_ROOT / "glafic2" / "glafic",
-              GLAFIC_BASE / "glafic2" / "glafic",
-              Path("/home/luukiaun/glafic251018/glafic2/glafic")):
+              GLAFIC_BASE / "glafic2" / "glafic"):
         if p.is_file() and os.access(p, os.X_OK):
             return str(p)
     try:
