@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "glade-lensing"
+version = "0.9.0"
+description = "Point-source gravitational lens modeling, optimization and feasibility profiles"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.24", "scipy>=1.15"]
+
+[project.optional-dependencies]
+cpu = ["glade-lensing-native==0.9.0"]
+gpu = ["torch>=2.1"]
+plot = ["matplotlib"]
+sampling = ["matplotlib", "emcee", "corner", "h5py", "tqdm"]
+full = ["glade-lensing-native==0.9.0", "glade-lensing-web==0.9.0", "torch>=2.1",
+        "matplotlib", "emcee", "corner", "h5py", "tqdm", "flask", "astropy"]
+test = ["pytest>=7"]
+
+[project.scripts]
+glade-shape = "core.research_cli:main"
+
+[tool.setuptools]
+packages = ["glade", "core", "core.format", "core.optimize", "core.translate", "core.plot",
+            "core.mcmc", "rhongomyniad"]
+include-package-data = false
+
+[tool.setuptools.package-dir]
+rhongomyniad = "Rhongomyniad/rhongomyniad"
+
+[tool.setuptools.package-data]
+core = ["examples/*.dat", "examples/quad14_seed.json"]
+"core.optimize" = ["shape_corner.html"]
+rhongomyniad = ["_tab_cache/acnfw_cse_v1.npz"]
+
+[tool.pytest.ini_options]
+pythonpath = [".", "core/tests", "tools", "Rhongomyniad"]
+testpaths = ["core/tests"]

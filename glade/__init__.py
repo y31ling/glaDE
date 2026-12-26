@@ -5,13 +5,14 @@ with no manual ``sys.path`` boilerplate::
 
     import glade
 
-    cfg, issues = glade.load_config(["constants.dat", "lens.dat"], backend="cpu")
+    cfg, issues = glade.load_config(["constants.dat", "lens.dat"], backend="auto")
     assert not glade.has_errors(issues)
-    result = glade.optimize(cfg, backend="gpu")
+    print(glade.plan_auto(cfg).describe())
+    result = glade.auto(cfg)
     glade.make_triptych(result, glade.build_obs(cfg), "triptych.png")
 
-For a ``.dat`` with an active ``fine_tuning`` key, use the staged pipeline
-(``optimize`` runs a single stage and only warns)::
+For a ``.dat`` with an active ``fine_tuning`` key, Auto FIT returns the winner.
+Call the staged pipeline directly to inspect all stages::
 
     ft = glade.run_fine_tuning(cfg, backend="cpu")
     result = ft.winner
@@ -80,14 +81,14 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-__version__ = "0.8.3"
+__version__ = "0.9.0"
 
 # ── path bootstrap: make core / glafic / rhongomyniad importable ────────────
 _ROOT = Path(__file__).resolve().parents[1]
 for _p in (str(_ROOT),
            str(_ROOT / "glafic2" / "python"),
            str(_ROOT / "Rhongomyniad")):
-    if _p not in sys.path:
+    if _p not in sys.path and os.path.isdir(_p):
         sys.path.insert(0, _p)
 os.environ.setdefault("GLADE_ROOT", str(_ROOT))
 
@@ -173,6 +174,36 @@ from core.optimize.costfn import (  # noqa: E402
 
 # ── lazy exports (pull in matplotlib / emcee / engines on first use) ───────
 _LAZY = {
+    "AutoPlan":            ("core.optimize.auto", "AutoPlan"),
+    "plan_auto":           ("core.optimize.auto", "plan_auto"),
+    "auto":                ("core.optimize.auto", "run_auto"),
+    "run_auto":            ("core.optimize.auto", "run_auto"),
+    "read_seed":           ("core.optimize.auto", "read_seed"),
+    "register_optimizer":  ("core.plugins", "register_optimizer"),
+    "register_backend":    ("core.plugins", "register_backend"),
+    "register_model":      ("core.plugins", "register_model"),
+    "register_strategy":   ("core.plugins", "register_strategy"),
+    "register_evaluator":  ("core.plugins", "register_evaluator"),
+    "register_analysis":   ("core.plugins", "register_analysis"),
+    "analyze":             ("core.plugins", "analyze"),
+    "load_plugins":        ("core.plugins", "load_plugins"),
+    "ModelSpec":           ("core.format.schema", "ModelSpec"),
+    "ParamSpec":           ("core.format.schema", "ParamSpec"),
+    "build_problem":       ("core.optimize.research", "build_problem"),
+    "seed_vector":         ("core.optimize.research", "seed_vector"),
+    "Circle":              ("core.optimize.research", "Circle"),
+    "ParameterRange":      ("core.optimize.research", "ParameterRange"),
+    "SearchContext":       ("core.optimize.research", "SearchContext"),
+    "LocalEvaluator":      ("core.optimize.local", "LocalEvaluator"),
+    "CandidateVerifier":   ("core.optimize.verification", "CandidateVerifier"),
+    "HybridOptions":       ("core.optimize.hybrid", "HybridOptions"),
+    "NoVerifiedSolution":  ("core.optimize.hybrid", "NoVerifiedSolution"),
+    "save_archive":        ("core.optimize.hybrid", "save_archive"),
+    "polish":              ("core.optimize.polish", "polish"),
+    "scan_shape":          ("core.optimize.shape", "scan_shape"),
+    "ShapeResult":         ("core.optimize.shape", "ShapeResult"),
+    "load_shape":          ("core.optimize.shape_io", "load_shape"),
+    "scan_substructure":   ("core.optimize.substructure", "scan_substructure"),
     "make_triptych":      ("core.report", "make_triptych"),
     "write_glade_output": ("core.report", "write_glade_output"),
     "make_extend_figure": ("core.report", "make_extend_figure"),

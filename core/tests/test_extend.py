@@ -284,17 +284,23 @@ def test_point_file_roundtrip():
 
 def test_read_point_file_positions():
     from core.optimize.extend import read_point_file_positions
-    # the real IvyProject constraint file -> all 4 image (x, y) positions, in order
-    pos = read_point_file_positions(os.path.join(_IVY, "pos+mag+td_point.dat"))
-    assert pos.shape == (4, 2)
-    assert math.isclose(pos[0, 0], 0.4492) and math.isclose(pos[0, 1], -0.2769)
-    assert math.isclose(pos[1, 0], -0.4110) and math.isclose(pos[1, 1], 0.0526)
-    assert math.isclose(pos[3, 0], 0.5820) and math.isclose(pos[3, 1], 0.0086)
-    # tab-separated columns and a missing/short file degrade gracefully
     import tempfile as _t
-    with _t.NamedTemporaryFile("w", suffix=".dat", delete=False) as f:
-        f.write("2 1 0.4 0.0\n0.1\t0.2\t9 0.003 0.1 0 0 0\n"); q = f.name
-    one = read_point_file_positions(q); os.unlink(q)
+
+    def read(text):
+        with _t.NamedTemporaryFile("w", suffix=".dat", delete=False) as f:
+            f.write(text)
+        try:
+            return read_point_file_positions(f.name)
+        finally:
+            os.unlink(f.name)
+
+    # all four image (x, y) positions, in order
+    rows = [(0.45, -0.28), (-0.41, 0.05), (0.02, 0.61), (0.58, 0.01)]
+    pos = read("1 4 1.0 0.0\n" + "".join(f"{x} {y} 5 0.003 0.1 0 0 0\n" for x, y in rows))
+    assert pos.shape == (4, 2)
+    assert all(math.isclose(a, b) for p, r in zip(pos, rows) for a, b in zip(p, r))
+    # tab-separated columns and a missing/short file degrade gracefully
+    one = read("2 1 0.4 0.0\n0.1\t0.2\t9 0.003 0.1 0 0 0\n")
     assert one.shape == (1, 2) and math.isclose(one[0, 0], 0.1)
 
 

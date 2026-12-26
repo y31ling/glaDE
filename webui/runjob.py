@@ -2,8 +2,8 @@
 """Worker that a FindImage run executes inside its own terminal.
 
 Modes (``--mode``):
-  findimage  Point-source optimization (the default). ``--optimizer`` picks the
-             algorithm: DE (default) / BIPOP-CMA-ES / jSO. Also runs MCMC after
+  findimage  Auto FIT by default. ``--task`` selects an automatic task, or use
+             ``--backend`` and ``--optimizer`` for manual optimization. Runs MCMC after
              it when MCMC_ENABLED is set (legacy ``de+mcmc``).
   de+mcmc    DE, then emcee MCMC seeded around the DE best (legacy-like).
   mcmc       emcee MCMC only (no DE); prior = the {lower,upper} bounds; walkers
@@ -16,8 +16,7 @@ Modes (``--mode``):
              glade ``.dat`` selections are first converted to temp glafic files;
              native glafic ``.input`` selections are run directly. NOT DE.
 
-``--optimizer`` (DE / BIPOP-CMA-ES / jSO; default = the OPTIMIZER .dat key or DE)
-selects the point-source optimization algorithm for the findimage / de+mcmc modes.
+Explicit manual backends also understand the OPTIMIZER .dat key.
 
 All output goes to stdout (tee'd to the job log the WebUI tails over SSE).
 """
@@ -28,6 +27,7 @@ import json
 import os
 import sys
 import time
+import warnings
 
 _THIS = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(_THIS)
@@ -142,15 +142,23 @@ def main(argv=None) -> int:
 
 def _main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="GLADE run worker")
-    ap.add_argument("--backend", required=True, choices=["cpu", "gpu", "glafic"])
+    ap.add_argument("--backend", default="auto", choices=["auto", "cpu", "gpu", "glafic"])
     ap.add_argument("--files", nargs="+", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--mode", default="findimage",
                     choices=["findimage", "de+mcmc", "mcmc", "calcimage", "amoeba"])
-    # point-source optimizer (findimage / de+mcmc): DE (default) | BIPOP-CMA-ES |
-    # jSO. None -> the OPTIMIZER .dat key -> 'DE'. Aliases are accepted (case-
-    # insensitive) via core.optimize.runner.normalize_algorithm.
     ap.add_argument("--optimizer", default=None)
+    ap.add_argument("--task", help="Auto task: fit (default), refine, shape, feasibility, verify")
+    ap.add_argument("--axis", help="SHAPE parameter or comma-separated pair of labels")
+    ap.add_argument("--corner", action="store_true",
+                    help="SHAPE joint sampling and all parameter-pair projections")
+    ap.add_argument("--joint-samples", type=int, help="number of additional joint trials to check")
+    ap.add_argument("--q-max", type=float, default=3., help="SHAPE / FEASIBILITY threshold")
+    ap.add_argument("--initial", help="Auto starting model: fixed GLADE .dat, best_params.txt or JSON")
+    ap.add_argument("--circle", action="append", nargs=5, default=[],
+                    metavar=("X", "Y", "XC", "YC", "R"),
+                    help="joint circular limit, model frame in arcsec, repeat for multiple centers")
+    ap.add_argument("--auto-request", dest="auto_request_path", help=argparse.SUPPRESS)
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--seed-params", default=None, metavar="best_params.txt",
                     help="start MCMC from this best-fit instead of the uniform "
@@ -167,6 +175,20 @@ def _main(argv=None) -> int:
                          "renamed *.bak-<time>, never deleted. Without it an "
                          "existing checkpoint is resumed automatically.")
     args = ap.parse_args(argv)
+    if args.corner or args.joint_samples is not None:
+        if args.task and args.task.lower() != "shape":
+            ap.error("--corner and --joint-samples require SHAPE")
+        args.task = "shape"
+    args.auto_plan = None
+    args.auto_request = None
+    if args.mode not in ("findimage", "de+mcmc"):
+        if args.task or args.initial or args.axis or args.auto_request_path or args.circle:
+            ap.error("Auto tasks use --mode findimage")
+        if args.backend == "auto":
+            args.backend = "cpu"
+    elif args.task or args.initial or args.axis or args.auto_request_path or args.circle:
+        if args.optimizer and args.optimizer.lower() != "auto":
+            ap.error("use --task or a manual --optimizer")
 
     os.makedirs(args.out, exist_ok=True)
     status_path = os.path.join(args.out, "status.json")
@@ -219,11 +241,12 @@ def _main(argv=None) -> int:
         return _run_amoeba(args, write_status)
 
     from core.format import load_config
-    from core.optimize import build_obs, optimize
+    from core.optimize import build_obs
     from core.optimize.loss import LossConfig
     from core.optimize.problem import OptProblem
 
     cfg, issues = load_config(args.files, backend=args.backend, with_defaults=True)
+    input_cfg = cfg
     errors = [i for i in issues if i.is_error]
     if cfg.applied_defaults:
         print(f"\n[defaults] {', '.join(sorted(cfg.applied_defaults))}", flush=True)
@@ -238,6 +261,40 @@ def _main(argv=None) -> int:
             print(f"  ✗ {e.message}", flush=True)
         write_status(state="error", errors=[e.message for e in errors])
         return 2
+
+    if args.mode in ("findimage", "de+mcmc"):
+        from core.optimize.runner import normalize_algorithm
+        auto = (args.auto_request_path or args.task or args.axis or args.initial or args.circle
+                or (args.backend == "auto" and args.optimizer is None)
+                or normalize_algorithm(args.optimizer or cfg.algorithm.get("OPTIMIZER", "DE")) == "AUTO")
+        if auto:
+            from core.optimize.auto import read_seed
+            from webui.auto import resolve_request, run_shape, save_plan
+            if args.auto_request_path:
+                with open(args.auto_request_path, encoding="utf-8") as fh:
+                    request = json.load(fh)
+            else:
+                request = dict(task=args.task or "fit", q_max=args.q_max, circles=args.circle,
+                               corner=args.corner, joint_samples=args.joint_samples,
+                               axes=[s.strip() for s in args.axis.split(",")] if args.axis else [],
+                               initial=read_seed(args.initial) if args.initial else None)
+            plan, request = resolve_request(cfg, request, args.backend)
+            args.auto_plan, args.auto_request = plan, request
+            args.backend, args.optimizer = plan.backend, plan.algorithm
+            cfg = plan.configure(cfg)
+            print("\n" + plan.describe(), flush=True)
+            save_plan(plan, args.out)
+            if plan.task == "verify":
+                args.mode = "calcimage"
+            elif plan.task == "fit" and cfg.algorithm.get("MCMC_ENABLED", False):
+                args.mode = "de+mcmc"
+            write_status(auto_plan=plan.to_dict(), auto_request=request, backend=plan.backend,
+                         mode=args.mode, optimizer=plan.algorithm, algorithm=plan.algorithm)
+            if plan.algorithm == "SHAPE":
+                return run_shape(args, cfg, _autosave_path(args), write_status)
+        elif args.backend == "auto":
+            args.backend = "cpu"
+            write_status(backend=args.backend)
 
     # fail fast with a clear message when the GPU stack is absent — otherwise
     # the batched likelihood only fails later, masked as "zero likelihood
@@ -309,20 +366,29 @@ def _main(argv=None) -> int:
         # pin the glade_output deliverable (pure Python) before the glafic figure
         # / verification, which can abort the C binding on pathological models.
         _write_glade_output(args, de_result)
-        _write_triptych(args, de_result, obs,
-                        f"GLADE {de_result.algorithm} result  loss={de_result.loss:.1f}",
-                        os.path.join(args.out, "result.png"))
-        write_status(triptych="result.png")
+        title = f"GLADE {de_result.algorithm} result  loss={de_result.loss:.1f}"
+        audit = de_result.verification
+        if audit is not None:
+            name = args.auto_plan.task.upper() if args.auto_plan else de_result.algorithm
+            title = f"GLADE {name}   |   Loss = {de_result.loss:.4f}"
+            if audit.valid:
+                title += f"   |   q = {audit.q:.4f}"
+            if not audit.valid or audit.ill_conditioned:
+                title += "   |   " + _verdict(audit)
+        if _write_triptych(args, de_result, obs, title,
+                           os.path.join(args.out, "result.png")):
+            write_status(triptych="result.png")
         _verify(args, cfg, obs, loss_cfg, de_result.scene, de_result.loss,
-                write_status, result=de_result,
-                suptitle=f"GLADE {de_result.algorithm} result  "
-                         f"loss={de_result.loss:.1f}")
+                write_status, result=de_result, suptitle=title)
 
     # ---- MCMC (de+mcmc / mcmc) ----
     if args.mode in ("de+mcmc", "mcmc"):
         if best_x is None and args.seed_params:
             best_x = _seed_from_params(args.seed_params, problem)
-        _run_mcmc(args, cfg, obs, problem, loss_cfg, best_x, write_status)
+        # Full-field MCMC keeps the user's raster batch limit. Auto may have
+        # used a much larger batch for its local, observed-ray calculations.
+        _run_mcmc(args, input_cfg, obs, OptProblem(input_cfg) if args.auto_plan else problem,
+                  loss_cfg, best_x, write_status)
 
     _hr("DONE")
     write_status(state="done")
@@ -401,9 +467,10 @@ def _print_checkpoint_summary(args) -> None:
             pl = Checkpointer(found["optimizer"]).peek() or {}
             when = time.strftime("%Y-%m-%d %H:%M:%S",
                                  time.localtime(float(pl.get("saved_at", 0))))
+            metric = "q" if pl.get("algorithm") == "SHAPE" else "loss"
             print(f"  [resume] optimizer checkpoint {_AUTOSAVE_DIR}/"
                   f"{_CHECKPOINT_FILE}: {pl.get('algorithm')} iteration "
-                  f"{pl.get('iteration')}, best loss {pl.get('best_f'):.6g}, "
+                  f"{pl.get('iteration')}, best {metric} {pl.get('best_f'):.6g}, "
                   f"{'COMPLETE' if pl.get('complete') else 'in progress'}, "
                   f"saved {when}", flush=True)
         except Exception as exc:  # noqa: BLE001
@@ -762,7 +829,7 @@ def _extend_de(args, cfg, base_dir, write_status, problem):
 
     ck = Checkpointer(_autosave_path(args), resume=not args.fresh,
                       on_save=on_autosave)
-    result = optimize(cfg, backend=args.backend, base_dir=base_dir,
+    result = optimize(cfg, backend=args.backend, algorithm="DE", base_dir=base_dir,
                       on_iteration=on_iter, record_population=False,
                       checkpoint=ck)
     comp = result.extend_components or []
@@ -890,7 +957,8 @@ def _extend_mcmc(args, cfg, base_dir, problem, best_x, write_status):
 
 
 _ALGO_LABEL = {"DE": "Differential Evolution", "BIPOP-CMA-ES": "BIPOP-CMA-ES",
-               "JSO": "jSO"}
+               "JSO": "jSO", "HYBRID": "Hybrid CMA-ES",
+               "SUBSTRUCTURE": "Substructure + joint hybrid search"}
 
 
 def _resolved_algorithm(args, cfg) -> str:
@@ -909,7 +977,7 @@ def _run_de(args, cfg, obs, problem, loss_cfg, write_status=None):
     write_status = write_status or (lambda **_k: None)
     _hr(f"Optimize · {_ALGO_LABEL.get(algo, algo)} "
         f"(backend={args.backend})")
-    if args.backend == "gpu":
+    if args.backend == "gpu" and algo not in ("HYBRID", "SUBSTRUCTURE"):
         ok, reason = _gpu_batchable(cfg)
         print("  GPU-batched objective active (whole DE population per CUDA "
               "pass)." if ok else
@@ -924,7 +992,9 @@ def _run_de(args, cfg, obs, problem, loss_cfg, write_status=None):
 
     def on_iter(it, pop, best, energies):
         if it <= 2 or it % 5 == 0:
-            print(f"  iter {it:4d}   best_loss = {best:.4f}   "
+            # the hybrid searches report only models that passed the image check
+            shown = f"{best:.4f}" if best < float("inf") else "no valid model yet"
+            print(f"  iter {it:4d}   best_loss = {shown}   "
                   f"elapsed {time.time()-t0:.0f}s", flush=True)
         if frame is not None and it % interval == 0:
             try:
@@ -936,10 +1006,23 @@ def _run_de(args, cfg, obs, problem, loss_cfg, write_status=None):
         _autosave_path(args), resume=not args.fresh,
         on_save=lambda snap: _provisional_point_outputs(
             args, obs, snap, write_status, f"GLADE {algo}"))
-    result = optimize(cfg, backend=args.backend, on_iteration=on_iter,
-                      record_population=False, algorithm=args.optimizer,
-                      checkpoint=ck)
+    # The notice below says the same as this warning, after the search log.
+    warnings.filterwarnings("ignore", message=".*found no model that passes every check.*")
+    if args.auto_plan:
+        from webui.auto import execute
+        result = execute(args, cfg, on_iteration=on_iter, checkpoint=ck)
+    else:
+        result = optimize(cfg, backend=args.backend, on_iteration=on_iter,
+                          record_population=False, algorithm=algo, checkpoint=ck)
+    audit = result.verification
+    if audit is not None:
+        from core.optimize.hybrid import save_archive
+        save_archive(result, args.out)
+        write_status(research=audit.to_dict())
     _hr(f"{result.algorithm} result")
+    if audit is not None and not audit.valid:
+        print(f"  [notice] no model passed every check. This is the closest candidate: "
+              f"{audit.describe()}.", flush=True)
     if ck.resumed_iteration:
         print(f"  resumed    : from the autosave at iteration "
               f"{ck.resumed_iteration}", flush=True)
@@ -960,9 +1043,10 @@ def _run_de(args, cfg, obs, problem, loss_cfg, write_status=None):
         print(f"    {k:18s} = {float(v):.6g}", flush=True)
     with open(os.path.join(args.out, "best_params.txt"), "w", encoding="utf-8") as fh:
         fh.write(f"# GLADE {result.algorithm} result  backend={args.backend}  "
-                 f"loss={result.loss:.8f}\n")
+                 f"loss={result.loss:.8f}"
+                 + ("" if audit is None or audit.valid else f"  {_verdict(audit)}") + "\n")
         for k, v in result.fitted.items():
-            fh.write(f"{k} = {float(v):.10g}\n")
+            fh.write(f"{k} = {float(v):.17g}\n")
     return result
 
 
@@ -1383,8 +1467,28 @@ def _run_mcmc(args, cfg, obs, problem, loss_cfg, best_x, write_status):
                        "nsteps": int(mcfg.nsteps)})
 
 
+def _verdict(audit) -> str:
+    """The image check of a research result, as shown in titles and headers."""
+    text = audit.describe()
+    return text if audit.valid else f"NOT VALID: {text}"
+
+
 def _verify(args, cfg, obs, loss_cfg, scene, opt_loss, write_status,
             result=None, suptitle=None):
+    verified = getattr(result, "verification", None)
+    if verified is not None:
+        # Do not redraw the nominal figure as a blended result, or recompute
+        # on a potentially different input grid after the strict census.
+        blend = (f"  blended loss={verified.blended_loss:.6g}"
+                 if verified.blended_loss is not None else "")
+        fit = (f"  loss={verified.loss:.6g}  q={verified.q:.6g}  parity={verified.parity}"
+               if verified.parity else "")
+        print(f"  image check: {_verdict(verified)}{fit}{blend}", flush=True)
+        for message in verified.warnings:
+            print(f"  [note] {message}", flush=True)
+        write_status(research=verified.to_dict(),
+                     verification=verified.to_dict()["cross_check"].get("glafic", {}))
+        return
     if not bool(cfg.algorithm.get("glafic_verified", True)):
         return
     _hr("Independent verification (glafic binary)")
@@ -1516,7 +1620,13 @@ def _run_calcimage(args, cfg, write_status) -> int:
     _hr(f"Calcimage · images at representative values (backend={args.backend})")
     write_status(state="running")
     try:
-        result = calcimage(cfg, backend=args.backend)
+        if args.auto_plan:
+            from webui.auto import execute
+            result = execute(args, cfg)
+            with open(os.path.join(args.out, "verification.json"), "w", encoding="utf-8") as fh:
+                json.dump(result.verification.to_dict(), fh, indent=2, allow_nan=False)
+        else:
+            result = calcimage(cfg, backend=args.backend)
     except Exception as exc:  # noqa: BLE001
         print(f"[blocked] calcimage failed: {exc}", flush=True)
         write_status(state="error", errors=[f"calcimage failed: {exc}"])
@@ -1557,9 +1667,9 @@ def _run_calcimage(args, cfg, write_status) -> int:
     # C binding (a buffer overflow it cannot be caught in Python), so pin the
     # result to disk first.
     _write_glade_output(args, result)
-    _write_triptych(args, result, obs, f"GLADE calcimage  loss={result.loss:.1f}",
-                    os.path.join(args.out, "result.png"))
-    write_status(triptych="result.png")
+    if _write_triptych(args, result, obs, f"GLADE calcimage  loss={result.loss:.1f}",
+                       os.path.join(args.out, "result.png")):
+        write_status(triptych="result.png")
     _verify(args, cfg, obs, loss_cfg, result.scene, result.loss, write_status,
             result=result, suptitle=f"GLADE calcimage  loss={result.loss:.1f}")
 

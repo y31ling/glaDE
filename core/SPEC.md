@@ -98,7 +98,18 @@ Multiple assignments to the **same name within one file** is an error.
   bound (triggered magnification terms erased), which stops gating when every
   image sits in a trigger zone. MCMC and the report layer stay unconditional
   in both modes.
-* `OPTIMIZER` (default `'DE'`) selects the point-source optimizer:
+* `OPTIMIZER = 'auto'` selects Auto FIT. This is the default for an unspecified
+  Python optimizer, the WebUI and a bare `glade-run` command. The automatic
+  policy uses Hybrid for supported point sources, Substructure for movable
+  perturbers with a macro lens, DE for FITS and other direct fits, and a
+  fixed-model check for a point lens with no free parameters. WebUI Manual
+  and explicit library algorithms remain available. See the
+  [user manual](../manual/GLADE_Manual_en.md#45j-auto-hybrid-substructure) and
+  "Auto and Hybrid search" below. The DE fallback changes the device only: its
+  size comes from `DE_POPSIZE`, `DE_MAXITER` and `DE_WORKERS` of the file or
+  their defaults. The SHAPE task is still in development: its corner map samples
+  the surroundings of the starting models only, so its ranges are lower limits.
+* The manual point-source methods include `'hybrid'`, `'substructure'`,
   `'DE'` (scipy Differential Evolution, the historical default),
   `'BIPOP-CMA-ES'` (self-contained Hansen-2009 BI-population restart CMA-ES;
   budget `CMAES_MAXEVALS`, 0 = auto `10000 * ndim`; `CMAES_POPSIZE` 0 = auto
@@ -388,6 +399,100 @@ Multiple assignments to the **same name within one file** is an error.
   is left out since V0.8.3); a fingerprint or
   `(nwalkers, ndim)` mismatch is a hard error rather than two posteriors
   spliced together. Requires `h5py`.
+
+### Auto and Hybrid search (V0.9)
+
+* **Loss.** Every stage ranks by the configured `Loss` (block, legacy keys or
+  active preset, same precedence as everywhere). `optimize/local_loss.py`
+  measures the block once per problem: it probes the response to each image
+  residual and checks whether the data part is a weighted sum
+  `sum(w_i * chi2_pos_img_i) + sum(v_i * chi2_mag_img_i)` at any size.
+  * If it is, the weights enter the back-projection proxies and the batched
+    Gauss-Newton steps, and local fits minimize the Loss itself.
+  * If it is not (tiers, hinges, absolute values), average weights steer the
+    global proxies only. Local fits call the block at the solved images.
+  * Limits on model parameters are read from the syntax tree of the block:
+    top-level `if <condition on parameters>: Loss = INVALID`, and hinge terms
+    `Loss += K*max(0, ...)**p` that cost at least 100 for a 10% violation. They
+    become constraints with signed distances. Other forms are treated as part of
+    the function.
+  * A Loss that does not react to the images falls back to DE.
+* **Local fits** (`optimize/descent.py`). `descend` runs SLSQP in turns of 25
+  iterations, whitened by the Gauss-Newton metric of the turn's first model,
+  under the box, the limits of the block, `constraints=` and the cut on a
+  tracked central image. `settle` finishes a general Loss: CMA-ES sampling in
+  the same metric, on images continued linearly in position and 1/mu around
+  solved models, with restarts from randomly reweighted fits. Models made only
+  of `sie`, `pow`, `pert` and `point` are first sampled with exact images.
+  * **Edges.** The optimum of a tiered Loss lies on an edge, where the images of
+    the census can fall on the other side. Local fits of a general Loss
+    therefore count every residual as longer by a margin: three times the
+    largest difference seen so far between the local and the glafic images of a
+    checked model, at most 0.05 standard errors. `settle` takes the difference
+    at its own start. If the checked Loss still exceeds this bound, it runs once
+    more with three times the margin.
+  * **Limits.** Constraints and the limits of the block are strict, but SLSQP
+    ends within rounding of an active one, on either side. It therefore aims
+    1e-9 inside. A limit on a mass is first reduced to a size of about 1e3, and
+    one that only pinned parameters enter keeps no margin. `target="lower"` or
+    `"upper"` with `method="augmented"` measures the image offsets in units of
+    their motion across the box.
+  * **Central image.** A tracked central image is solved from its position in
+    the nearest model solved so far. Where it has moved out of the 50 mas window
+    of one solve, it is followed in steps along the line between the two models.
+    SHAPE tracks the image of the neighbouring model to a new scan point in the
+    same way. If a central image that was not tracked brightens beyond its cut
+    during a fit of Hybrid or Substructure, it is tracked from there on.
+  * **Additional images.** Two more images appear where the source crosses a
+    fold caustic, and the local images do not show it. Hybrid and Substructure
+    therefore check the whole field on the coarse grid after every turn. If a
+    turn ends with an additional pair, `LocalEvaluator.fold` solves for the
+    critical point next to it, where det A = 0 and the source is closest to the
+    caustic. The signed distance to the caustic becomes a constraint, the turn
+    starts again, and the fit moves on along the caustic, 20 micro-arcsec
+    outside. Several pairs give several constraints. A model that has additional
+    images to begin with is brought back outside in the same way. If no regular
+    fold is found (a cusp), the fit returns to the last good model and goes on
+    with shorter turns. SHAPE and the plain DE, CMA-ES and jSO runs have no such
+    constraint.
+  * **Angles.** `pa` and the `theta_gamma` of `pert` have no wall if their box
+    covers a multiple of 180 degrees: local steps (`descend`, `settle`, TRF,
+    SLSQP and the batched Gauss-Newton steps, also in SHAPE) turn through its
+    end and the result is brought back into the box. An angle that enters the
+    Loss block or a constraint, a narrower box and a pinned axis keep their
+    limits.
+  * **Parity.** A local fit never changes the parity of an image. About a third
+    of the starts for local fits (at least one) therefore goes to each of the two
+    leading parity families, also when the archive is refined again, and a
+    general Loss is finished once per family.
+* **Admission.** Only the full census (`CandidateVerifier.verify`) admits a model
+  to `result.archive`. If the end of a descent has extra images that only the
+  census shows, it is first repaired as described above. If that fails, the last
+  model on its path that passes the coarse field check is admitted instead.
+* **Leader.** After the search the best model is refined again, up to
+  `leader_rounds` times (default 8, 0 = off), until the Loss falls by less than
+  1e-4 of itself. A round keeps the caustic constraints of the one before. If
+  the census rejects its end, the next round has turns of half the length.
+* **No valid model.** `optimize` and `auto` return the closest candidate with a
+  `RuntimeWarning`: `result.verification.valid` is False, `result.archive` is
+  empty, `result.de.stop_reason` is `NoVerifiedModel` and `result.loss` is the
+  graded full-field Loss (missing images cost `missing_img_penalty`). The order
+  of closeness is: rejected by the Loss, number of wrong images, missing images,
+  Loss. `NoVerifiedSolution` is raised only when no candidate forms any image or
+  every one violates a constraint. `best_params.txt`, the figure title,
+  `glade_output_*.dat`, `status.json` and the WebUI state the failed check.
+* **Roots at a fold.** glafic can list an image that solves the lens equation only
+  within its own tolerance. Such a root is solved again to 1e-10 arcsec in
+  double precision. Beside a fold the search finds both images of a pair if they
+  exist. Otherwise it ends where the source is closest to the caustic, removes
+  the root and records the distance (`caustic_arcsec`, `ill_conditioned`). This
+  label does not affect validity. The roots of the separate glafic run are
+  judged in the same way where they differ from the exact images: only those
+  that do not exist are dropped, any other difference makes a model `unstable`,
+  and so does a root that stays undecided.
+* **Checkpoints.** One `.pkl` for Hybrid, Substructure and SHAPE. `fine_tuning`
+  writes one file per stage: `glade.auto(cfg, checkpoint="fit.pkl")` puts them
+  into `fit_stages/`, and a path without suffix is used as that directory.
 
 ### Autosave and resume (V0.8.2)
 

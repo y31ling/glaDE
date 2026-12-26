@@ -18,12 +18,6 @@ from .optimize.matching import match_images, select_images
 from .optimize.runner import OptResult
 from .optimize.scene import ObsData
 from .optimize.backends import _pad7
-from .plot import (
-    plot_extend_result,
-    plot_triptych,
-    read_critical_curves,
-    subhalo_label,
-)
 
 
 # glafic keeps the output prefix in a fixed 100-char C buffer (glafic.h);
@@ -58,6 +52,7 @@ def compute_crit_curves(scene, prefix: str):
     """Drive glafic.writecrit for *scene* and read back the critical/caustic
     segments. Always uses glafic (the engine that emits crit curves); returns
     ``([], [])`` if glafic is unavailable or the call fails."""
+    from .plot import read_critical_curves
     try:
         import glafic  # noqa: PLC0415
     except Exception:
@@ -130,6 +125,9 @@ def mag_at_points(scene, points, prefix: str):
 
 
 def _subhalo_markers(opt_result: OptResult, center_offset) -> list:
+    from .plot import subhalo_label
+    from .optimize.fine_tuning import component_role
+    automatic = getattr(opt_result, "auto_plan", None) is not None
     markers = []
     cfg_comps = opt_result.problem.cfg.components
     scene_comps = opt_result.scene.components
@@ -138,7 +136,9 @@ def _subhalo_markers(opt_result: OptResult, center_offset) -> list:
         # an index suffix ('3l' / '3s') in the .dat overrides the default
         # classification (schema category, or "optimizable => sub-structure")
         override = getattr(gc, "category_override", None)
-        if override is not None:
+        if automatic:
+            is_sub = component_role(gc) == "substructure"
+        elif override is not None:
             is_sub = override == "substructure"
         else:
             is_sub = (spec and spec.category == "substructure") or gc.is_optimizable()
@@ -148,7 +148,10 @@ def _subhalo_markers(opt_result: OptResult, center_offset) -> list:
             continue
         x = sc.params[1] + center_offset[0]
         y = sc.params[2] + center_offset[1]
-        markers.append((x, y, subhalo_label(i, gc.type, sc.params)))
+        # Auto labels identify the component in best_params.txt. Keep long
+        # mass and concentration strings away from closely spaced images.
+        label = gc.name if automatic else subhalo_label(i, gc.type, sc.params)
+        markers.append((x, y, label))
     return markers
 
 
@@ -188,6 +191,7 @@ def make_extend_figure(opt_result: OptResult,
         comps = {"pos": c[0], "flux": c[1], "td": c[2],
                  "pixel": c[4], "loss": float(opt_result.loss)}
 
+    from .plot import plot_extend_result
     return plot_extend_result(
         obs, model, output_file=output_file, extent=extent,
         crit_segments=crit_segments, suptitle=suptitle, components=comps)
@@ -211,6 +215,10 @@ def make_triptych(opt_result: OptResult,
     single-root value. The ``mu@obs`` diagnostic stays single-root on purpose:
     the bar-vs-dot gap visualizes exactly what the blind spot hides.
     """
+    from .plot import plot_triptych, read_critical_curves
+    # Use the exact accepted, unrounded roots for research results. Re-running
+    # the exploratory input grid here could lose a faint image or change the cut.
+    audit = getattr(opt_result, "verification", None)
     # Choose the image engine for the figure:
     #  * explicit Backend object (e.g. a test fake) -> used as-is;
     #  * a GPU run -> the SAME batched solver that drove the optimization, so the
@@ -218,7 +226,11 @@ def make_triptych(opt_result: OptResult,
     #  * otherwise -> glafic (the reference finder, also used for crit curves).
     be_obj = backend if (backend is not None and not isinstance(backend, str)) else None
     images = None
-    if be_obj is not None:
+    if audit is not None and audit.valid and be_obj is None:
+        images = [(m["position"][0] - obs.center_offset[0],
+                   m["position"][1] - obs.center_offset[1], m["mu_single"])
+                  for m in audit.per_image]
+    elif be_obj is not None:
         images = be_obj.compute_images(opt_result.scene)
     elif opt_result.backend == "gpu":
         from .optimize.batched import BatchedGPUObjective, can_batch_gpu
@@ -242,7 +254,7 @@ def make_triptych(opt_result: OptResult,
         from .micro_audit import find_compact_perturbers
         protect = [(p.x, p.y, p.r_trig_mas / 1000.0)
                    for p in find_compact_perturbers(opt_result.scene)] or None
-    sel = (select_images(images, obs.n, cfg=lc,
+    sel = images if audit is not None and audit.valid and be_obj is None else (select_images(images, obs.n, cfg=lc,
                          lens_center=scene_lens_center(opt_result.scene),
                          protect=protect)
            if images else None)
@@ -274,6 +286,13 @@ def make_triptych(opt_result: OptResult,
     # (matched_mag) when glafic is unavailable. select_images above guarantees
     # n_pred == obs.n, so this is row-aligned with mu_pred / img_numbers.
     co = np.asarray(obs.center_offset, dtype=float)
+    # The curves come from the glafic model frame. Match the observations,
+    # predicted positions and subhalo markers in the display frame.
+    if np.any(co):
+        if crit_segments:
+            crit_segments = (np.asarray(crit_segments) + co).tolist()
+        if caus_segments:
+            caus_segments = (np.asarray(caus_segments) + co).tolist()
     obs_model_xy = np.asarray(obs.positions, dtype=float) - co
     _muobs_prefix = os.path.join(
         os.path.dirname(os.path.abspath(output_file)) or ".", "best_muobs")
@@ -400,6 +419,9 @@ def write_glade_output(opt_result: OptResult, output_dir: str,
     ]
     if note:
         lines.append(f"# {note}")
+    audit = getattr(opt_result, "verification", None)
+    if audit is not None and (not audit.valid or audit.ill_conditioned):
+        lines.append(f"# image check: {audit.describe()}")
     lines.append("")
     section_titles = (
         ("cosmology", "cosmology"), ("grid", "grid window"),

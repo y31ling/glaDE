@@ -238,3 +238,7 @@ tools/mcmc_seed_vs_chain.py
 tools/nfw_perturber_criterion.py
 tools/phot40_*.py
 tools/phot_audit.py
+
+# ==================== V0.9.0 ====================
+# timing script used while developing the hybrid search
+tools/benchmark_research.py

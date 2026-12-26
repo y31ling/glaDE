@@ -46,7 +46,7 @@ from core.report import make_triptych
 cfg, issues = load_config(["constants.dat", "images_data.dat", "lens.dat"],
                           backend="cpu")          # or "gpu" / "glafic"
 assert not has_errors(issues)
-result = optimize(cfg, backend="cpu")             # DifferentialEvolution
+result = optimize(cfg, backend="cpu")             # Auto FIT, or the OPTIMIZER of the file
 make_triptych(result, build_obs(cfg), "result.png")
 ```
 

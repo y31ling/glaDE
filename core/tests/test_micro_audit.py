@@ -129,7 +129,7 @@ def _img4_entry(report: dict):
 # --- unit checks (no glafic needed) ----------------------------------------
 
 def test_cosmology_theta_e():
-    # theta_E(1e8 Msun/h) at zl=0.216 / zs=0.409 is 26.8 mas (plan §6.1)
+    # theta_E(1e8 Msun/h) at zl=0.216 / zs=0.409 is 26.8 mas
     dis = ma.Distances.build(0.3, 0.7, -1.0, 0.216, 0.409)
     te = float(ma.theta_e_point_arcsec(1.0e8, dis)) * 1000.0
     assert abs(te - 26.8) < 0.5, te

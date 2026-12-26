@@ -9,7 +9,7 @@ at the standard grid). The finder then
 converges to ONE root, and the loss scores that single-root mu against an
 observation that physically measures the total PSF flux Sigma|mu| of the whole
 cluster — letting the optimizer converge to fake "parity-flipped demagnified"
-solutions (see microimage_auto_check_plan.md).
+solutions (see manual/microimage&autocheck_en.md).
 
 This module holds the pieces shared by both protection layers:
 
@@ -54,7 +54,7 @@ C_LIGHT_KMS = 2.99792458e5
 GSL_EPSREL_DISTANCE = 1.0e-6
 TOL_CURVATURE = 1.0e-6
 
-# --- audit tuning (plan §4 / §6) --------------------------------------------
+# --- audit tuning --------------------------------------------
 SCALE_FLOOR_MAS = 0.02      # theta_scale lower guard (source size / numerics)
 # compactness gate: anything larger is resolved by the run grid itself and
 # cannot hide micro-images below the finder resolution
@@ -218,7 +218,7 @@ def theta_e_sis_arcsec(sigma_kms, dis: Distances):
 
 
 # --------------------------------------------------------------------------- #
-# theta_scale + compact-perturber detection (plan §6.1 / §6.2)
+# theta_scale + compact-perturber detection
 # --------------------------------------------------------------------------- #
 
 _CORE_PARAM_NAMES = ("rc", "rcore", "rco")
@@ -238,7 +238,7 @@ def _spec_positions(spec) -> Optional[tuple[int, int]]:
 
 
 def theta_scale_mas(model_key: str, params, dis: Distances) -> Optional[float]:
-    """Compact scale [mas] of one component (plan §6.1), or ``None`` when the
+    """Compact scale [mas] of one component, or ``None`` when the
     model cannot act as a compact perturber (irregular layouts: pert / gaupot /
     mpole / crline / clus3 / gals, and extended sources).
 
@@ -572,7 +572,7 @@ def make_binding_solver(module) -> Callable[[Scene, ZoomBox], Optional[list]]:
 
 
 # --------------------------------------------------------------------------- #
-# layer 1: the verify-time audit (plan §4)
+# layer 1: the verify-time audit
 # --------------------------------------------------------------------------- #
 
 def micro_audit(scene: Scene, obs: ObsData,
@@ -674,14 +674,14 @@ def micro_audit(scene: Scene, obs: ObsData,
                 "single-root |mu| by >5%). The nominal loss scored a single "
                 "micro-root against the PSF total flux and is NOT physical; "
                 "trust micro_audit.physical_loss instead "
-                "(see microimage_auto_check_plan.md).")
+                "(see manual/microimage&autocheck_en.md).")
     except Exception as exc:  # noqa: BLE001 — verify must never raise
         report["warnings"].append(f"micro-audit failed: {exc}")
     return report
 
 
 # --------------------------------------------------------------------------- #
-# layer 2 (CPU): the in-loop checked loss (plan §5b)
+# layer 2 (CPU): the in-loop checked loss
 # --------------------------------------------------------------------------- #
 
 def checked_point_source_loss(images, obs: ObsData, loss_cfg: LossConfig,

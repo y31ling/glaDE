@@ -7,19 +7,25 @@ wraps a modified `glafic2` CPU engine, a backend-agnostic optimizer (`core/`)
 and the `Rhongomyniad` GPU lens engine behind a browser UI, a CLI and a Python
 library.
 
-> **Current release: V0.8.3.** GLADE now speaks glafic: `glade.glafic` is the
-> glafic module itself, and a glafic input file — with its observation and
-> prior files — converts into a GLADE config that runs unchanged, or can simply
-> be selected in place of one. Flux ratios can now be fitted directly
-> (`mag_type = 'ratio'`), and the user manual has been rewritten.
+> **Current release: V0.9.0.** Tick your input files and press Run: **Auto FIT**
+> picks the device, the algorithm and its settings. New hybrid and substructure
+> searches reach much lower losses on models with many parameters, and check
+> their results against the whole image plane. GLADE can now be installed with
+> pip and extended with your own optimizers and lens engines.
 
 Changelogs: [中文](Update.txt) / [English](update_en.txt).
 User manual: [English](manual/GLADE_Manual_en.md) / [中文](manual/GLADE_Manual_zh.md).
+WebUI guide: [English](manual/WebUI_Guide_en.md) / [中文](manual/WebUI_Guide_zh.md).
 
 ## Features
 
-- **One optimizer, three backends** — Differential Evolution, BIPOP-CMA-ES and
-  jSO run on CPU glafic, direct glafic, or the GPU.
+- **Auto tasks** — FIT from scratch, REFINE an existing fit, find a first
+  acceptable model (FEASIBILITY) or VERIFY a fixed one, with no settings to
+  choose. SHAPE, which maps the allowed range of the parameters, is still in
+  development.
+- **Six optimizers, two engines** — hybrid and substructure searches that follow
+  the slope of the loss, Differential Evolution, BIPOP-CMA-ES, jSO and glafic's
+  own amoeba, on CPU glafic or the GPU.
 - **Readable `.dat` inputs** — glafic-like files where `{lower, upper}` marks an
   optimizable parameter and a bare number locks it.
 - **Custom loss functions** — write the cost function as Python in the input
@@ -38,14 +44,16 @@ User manual: [English](manual/GLADE_Manual_en.md) / [中文](manual/GLADE_Manual
   and a scipy-exact reference.
 - **Browser workbench** — FindImage runs with live terminal streaming, a Monaco
   editor with templates, and the Clave interactive lens calculator.
-- **Library use** — `import glade` from any script.
+- **Library use** — `import glade` from any script, and plug in your own
+  optimizers, image engines and lens models.
 - **glafic compatible** — existing glafic scripts and input files run as they
   are, or convert to GLADE in one step.
 
 ## Quick Start
 
 Requirements: Linux (GCC) or macOS (Xcode CLT + Homebrew, **untested on a real
-Mac**), Python 3.10+, CFITSIO/FFTW3/GSL, and optionally CUDA PyTorch for GPU runs.
+Mac**), Python 3.10+ and CFITSIO/FFTW3/GSL. PyTorch is optional but recommended:
+the CPU build enables the hybrid searches, the CUDA build GPU runs as well.
 
 ```bash
 git clone https://github.com/y31ling/glaDE.git
@@ -65,7 +73,7 @@ GLADE_PORT=8080 ./run_webui.sh
 ```
 
 Open <http://localhost:6017>. Put `.dat` files under `InputFiles/` from the
-Editor tab, select them in FindImage, pick a backend and run; results appear in
+Editor tab, select them in FindImage and run. Results appear in
 `runs/<job>/`. The Clave tab is an interactive calculator — drag lenses and
 sources and watch the images update.
 
@@ -73,22 +81,23 @@ sources and watch the images update.
 
 ```bash
 source env.sh
-python webui/runjob.py --backend cpu --mode findimage --out runs/manual \
-  --files core/examples/constants.dat core/examples/images_data.dat \
-          core/examples/lens_and_substructure.dat --force
+python webui/runjob.py --out runs/fit --files core/examples/example.dat
+python webui/runjob.py --task refine --initial runs/fit/best_params.txt \
+  --out runs/refined --files core/examples/example.dat
 ```
 
-Backends: `cpu`, `gpu`, `glafic`. Modes: `findimage`, `de+mcmc`, `mcmc`,
-`calcimage`, `amoeba`.
+To choose by hand, add `--optimizer DE` (or another algorithm) and
+`--backend cpu` or `--backend gpu`.
 
 ### As a library
 
 ```python
 import glade
 
-cfg, issues = glade.load_config(["constants.dat", "lens.dat", "images.dat"],
-                                backend="gpu")
-result = glade.optimize(cfg, backend="gpu")
+cfg, issues = glade.load_config(["core/examples/example.dat"])
+assert not glade.has_errors(issues), issues
+result = glade.auto(cfg)
+print(result.loss, result.fitted)
 glade.make_triptych(result, glade.build_obs(cfg), "triptych.png")
 ```
 
@@ -163,6 +172,7 @@ working PyTorch/CUDA setup.
 
 | version | comments |
 |:---|:---|
+| 0.9.0 | Auto FIT by default, hybrid and substructure searches with automatic differentiation, the REFINE, FEASIBILITY and VERIFY tasks (SHAPE still in development), pip installation, Python plugins and an illustrated WebUI guide. |
 | 0.8.3 | glafic compatibility (`glade.glafic`, direct use and one-step conversion of glafic input files), secondary images of compact sub-structures found on the GPU, zero-width `{v, v}` boxes refused, flux-ratio fitting (`mag_type = 'ratio'`), rewritten user manual. |
 | 0.8.2 | Optimizer autosave and exact resume (`Iteration_autosave`, `--fresh`, the WebUI Resume button), provisional results written mid-run. |
 | 0.8.1 | GPU out-of-memory recovery and the `chunk_size` key, `CMAES_STOP_AT_LOSS`, and an overhauled Editor template panel. |

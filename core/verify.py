@@ -27,15 +27,17 @@ def find_glafic_bin() -> Optional[str]:
     root = os.path.dirname(here)
     candidates = [
         os.path.join(root, "glafic2", "glafic"),
-        os.path.join(os.path.dirname(root), "glafic2", "glafic"),
     ]
     try:
         import glafic as _gl  # noqa: PLC0415
         mod = os.path.dirname(os.path.abspath(_gl.__file__))
-        for rel in ("../glafic", "../../glafic", "./glafic", "../bin/glafic"):
+        for rel in ("./glafic", "../glafic", "../../glafic", "../bin/glafic"):
             candidates.append(os.path.normpath(os.path.join(mod, rel)))
     except Exception:  # noqa: BLE001
         pass
+    if os.environ.get("GLAFIC_HOME"):
+        candidates.append(os.path.join(os.environ["GLAFIC_HOME"], "glafic"))
+    candidates.append(os.path.join(os.path.dirname(root), "glafic2", "glafic"))
     for p in candidates:
         if os.path.isfile(p) and os.access(p, os.X_OK):
             return p
@@ -97,7 +99,7 @@ def verify_with_glafic(scene: Scene, obs: ObsData, output_dir: str,
     With ``auto_check`` (default) the report also carries a ``micro_audit``
     section: every matched image is re-solved on a zoomed adaptive grid to
     detect unresolved micro-image clusters caused by a compact perturber (see
-    :mod:`core.micro_audit` and microimage_auto_check_plan.md); a
+    :mod:`core.micro_audit` and manual/microimage&autocheck_en.md); a
     ``physical_loss`` recomputed with the cluster Sigma|mu| and a
     ``fake_solution`` flag are attached. ``auto_check=False`` skips all of it.
     """

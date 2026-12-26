@@ -1,3 +1,22 @@
+V0.9.0
+
+- FindImage opens in Auto FIT: tick the input files and press Run, and the device,
+  the algorithm and its settings are chosen for you. The previous controls are all
+  under Manual.
+- New hybrid and substructure searches reach much lower losses on models with many
+  parameters, and check the number of images of their results again.
+- New tasks: REFINE improves an existing fit, FEASIBILITY finds the first acceptable
+  model, and VERIFY checks a fixed one. SHAPE, the allowed range of the parameters,
+  is still in development.
+- GLADE can be installed with pip, and your own optimizers, image engines and lens
+  models can be plugged in from Python.
+- New illustrated WebUI guide.
+- Note: in Python, glade.optimize(cfg) without a chosen algorithm now runs Auto FIT
+  instead of DE (write OPTIMIZER = 'DE' to keep the old behaviour); the critical
+  curves and caustics in earlier result figures lacked center_offset, so redraw old
+  figures where it is not 0.
+
+
 V0.8.3
 
 - glafic compatible: glade.glafic is the glafic module itself, so an existing

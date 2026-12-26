@@ -1,6 +1,6 @@
 # GLADE 用户手册
 
-版本 V0.8.3
+版本 V0.9.0
 
 1. [支持的系统与环境要求](#1-支持的系统与环境要求)
 2. [安装、更新与卸载](#2-安装更新与卸载)
@@ -29,7 +29,7 @@
 
 - NVIDIA 显卡 + CUDA 版 PyTorch。不支持 AMD、Intel 显卡与 Apple MPS。
 - WSL2 下只需在 Windows 侧安装 NVIDIA 驱动。
-- 未安装 PyTorch 时 CPU 后端功能完整，GPU 后端不可用。
+- 未安装 PyTorch 时，GPU 后端不可用，Auto FIT 只能用 DE，`refine` 和 `feasibility` 也不能用。没有 NVIDIA 显卡时建议装 CPU 版 PyTorch。
 - 显存需求见 [4.5.f](#45f-cpu-or-gpu)。
 
 ---
@@ -50,7 +50,7 @@ bash bootstrap_linux.sh
 |---|---|
 | 操作 | `[1] Install`（默认）；`[2] Uninstall` |
 | 安装模式 | `[1] Virtual environment`（默认，依赖库安装虚拟环境，装入 `.venv/`）；依赖库安装进入全局`[2] Global / System Python` |
-| GPU | `[1] Skip`（默认）；`[2] NVIDIA GPU`（CUDA 版 PyTorch）；`[3] CPU-only PyTorch` |
+| GPU | `[1] Skip`（默认）；`[2] NVIDIA GPU`（CUDA 版 PyTorch）；`[3] CPU-only PyTorch`。建议选 `[2]` 或 `[3]`（[1.2](#12-gpu-要求可选)） |
 
 安装结束后仓库根目录生成 `env.sh` 与 `run_webui.sh`。使用命令行或 Python 库之前，在每个新终端里执行：
 
@@ -101,7 +101,17 @@ bash update.sh
 | `[1] Update from GitHub`（默认） | 拉取当前分支的最新代码（本地改动自动暂存并恢复）；glafic 源码有变化时重新编译；安装新增的 Python 依赖；最后可选装 GPU |
 | `[2] Add / update GPU support` | 只安装或更新 PyTorch，等同 `bash update.sh gpu` |
 
-### 2.5 卸载
+### 2.5 pip 安装
+
+只需要 GLADE 的 Python 部分时，不必编译 glafic：
+
+```bash
+pip install .                   # 在仓库根目录；".[gpu]" 同时安装 PyTorch
+```
+
+这样装好后可以解析输入文件、接入自己的求像引擎和优化器（[3.3](#33-方法三python库引用)）；内置的拟合仍需要 glafic。用 2.1 装好之后，`python tools/build_packages.py` 可以把 glafic 和 WebUI 打包成本机可用的 wheel，存放在 `dist/`。
+
+### 2.6 卸载
 
 ```bash
 bash bootstrap_linux.sh         # 选 [2] Uninstall，输入 y 确认
@@ -122,32 +132,43 @@ macOS 的脚本没有卸载选项：手动删除 `.venv/`、`env.sh`、`run_webu
 GLADE_PORT=8080 ./run_webui.sh     # 换端口
 ```
 
-服务监听 `0.0.0.0`，同一网络内的其他机器也能访问。
+在找像页勾选输入文件，点 **运行**，即执行 Auto FIT。点风扇图标可以换任务，或切到 **Manual** 自己选后端和算法。各页面的用法见 [WebUI 指南](WebUI_Guide_zh.md)。
 
-WebUI 使用详见 WebUI 文档。
+服务监听 `0.0.0.0`，同一网络内的其他机器也能访问；只允许本机访问时用 `GLADE_HOST=127.0.0.1 ./run_webui.sh`。
 
 ### 3.2 方法二：命令行调用
 
 ```bash
 source env.sh
-python webui/runjob.py --backend cpu --mode findimage \
-       --out runs/example --files core/examples/example.dat
+python webui/runjob.py --out runs/example --files core/examples/example.dat
 ```
 
 | 参数 | 取值 | 含义 |
 |---|---|---|
-| `--backend` | `cpu` / `gpu` / `glafic` | 必填。计算后端：`cpu` = glafic 库；`gpu` = Rhongomyniad；`glafic` 与 `--mode amoeba` 搭配 |
+| `--backend` | `auto` / `cpu` / `gpu` / `glafic` | 默认 `auto`：执行 Auto FIT，不看文件里的 `OPTIMIZER`。写 `cpu` 或 `gpu` 时按 `OPTIMIZER` 运行，文件里没写就用 DE；要让 Auto 只用 CPU，写 `--task fit --backend cpu`。`glafic` 与 `--mode amoeba` 搭配 |
+| `--task` | 见下表 | 自动任务，默认 `fit` |
+| `--initial` | 文件路径 | 起始解：`best_params.txt`、参数全部固定的 `.dat`，或 JSON |
+| `--q-max` | 正数 | `feasibility` 的门槛，默认 3 |
+| `--circle` | `X Y XC YC R` | 把两个参数限制在一个圆内：两个参数名、圆心和半径（模型坐标，角秒）。可重复 |
 | `--mode` | 见下表 | 运行方式，默认 `findimage` |
 | `--files` | 一个或多个文件 | 必填。`.dat` 输入文件（多个文件的合并规则见 [4.8.g](#48g-多文件)）或 glafic 输入文件（[4.7](#47-glafic兼容)） |
 | `--out` | 目录 | 必填。输出目录，不存在时自动创建 |
-| `--optimizer` | `DE` / `BIPOP-CMA-ES` / `jSO` | 覆盖文件中的 `OPTIMIZER` 键 |
+| `--optimizer` | `auto` / `DE` / `BIPOP-CMA-ES` / `jSO` / `hybrid` / `substructure` | 覆盖文件中的 `OPTIMIZER` 键 |
 | `--fresh` | — | 忽略输出目录中已有的断点，从头开始；旧断点改名为 `*.bak-<时间>` |
 | `--seed-params` | `best_params.txt` 的路径 | `--mode mcmc` 时让 walker 从该组参数出发 |
 | `--checkpoint` | 路径 | MCMC 链文件，默认 `<out>/mcmc_chain.h5` |
 
+| `--task` | 作用 |
+|---|---|
+| `fit` | 从头拟合。按模型和硬件自动选择设备、算法和预算 |
+| `refine` | 从 `--initial` 给的解出发继续精修 |
+| `feasibility` | 找到一个合格解就停：每个像的位置和放大率偏差都不超过 `--q-max` 倍误差。只遵守 `Loss = INVALID` 和 `--circle` 这类硬限制 |
+| `verify` | 复核参数全部固定的模型 |
+| `shape` | 参数的可行范围（开发中） |
+
 | `--mode` | 作用 |
 |---|---|
-| `findimage` | 优化；算法由 `OPTIMIZER` 键决定 |
+| `findimage` | 优化 |
 | `de+mcmc` | 优化，随后从最优解出发做 MCMC |
 | `mcmc` | 只做 MCMC |
 | `calcimage` | 不优化，只在给定参数处算像；`{lo, hi}` 取区间中点（对数搜索的参数取几何平均）。仅点源 |
@@ -157,7 +178,7 @@ python webui/runjob.py --backend cpu --mode findimage \
 
 **断点续跑。** 把同一条命令再次运行到同一个 `--out` 目录，就从上一次自动保存处继续（保存间隔见 [4.5.a](#45a-通用) 的 `Iteration_autosave`）。两次运行之间可以修改预算（`DE_MAXITER`、`CMAES_MAXEVALS`、`JSO_MAXEVALS`）、早停与容差、进程数、画图键、`chunk_size` 和所有 `MCMC_*` 键；修改其他内容（搜索范围、观测数据、损失函数、后端、算法等）会报错，此时加 `--fresh` 重新开始。
 
-**输出目录。**
+#### 输出目录
 
 | 文件 | 内容 |
 |---|---|
@@ -165,6 +186,9 @@ python webui/runjob.py --backend cpu --mode findimage \
 | `best_params.txt` | 最优参数，每行 `参数名 = 值` |
 | `glade_output_<目录名>.dat` | 把最优解写回后的完整输入文件（所有 `{lo, hi}` 换成拟合值），可直接再次运行 |
 | `result.png` | 结果图：各像的位置残差、放大率（观测与预测；`mag_type = 'ratio'` 时为流量比）、像面（观测像、预测像、临界线、焦散线） |
+| `auto_plan.json` | Auto 选用的设备、算法和参数 |
+| `archive.json`、`model_*.dat` | Auto 找到的各个合格解，`model_000.dat` 是其中最好的 |
+| `witness.dat` | `feasibility` 找到的合格解，参数全部固定 |
 | `autosave/` | 断点 |
 | `glafic_verify.input`、`glafic_verify_point.dat`、`micro_zoom_*` | `glafic_verified = True` 时独立复核所用的 glafic 文件 |
 | `iterations/iteration_NNNN.png` | `Draw_Graph = 1` 时逐次迭代的种群分布图 |
@@ -174,6 +198,8 @@ python webui/runjob.py --backend cpu --mode findimage \
 | `amoeba_*`、`<prefix>_optresult.dat`、`<prefix>_point.dat`、`<prefix>_crit.dat` | `amoeba` 模式下 glafic 的输入与输出 |
 
 `best_params.txt` 与 `status.json` 里的数值都是物理值。`mcmc_summary.txt` 里对数搜索的参数写成 `log10(参数名) = ...`。运行途中自动保存的 `best_params.txt`、`glade_output_*.dat`、`result.png`、`mcmc_summary.txt` 是临时版本，文件头或图题带有 autosave 字样。
+
+没有找到合格解时，输出的是最接近的候选，终端和结果图会写明差在哪里。标有 `ill-conditioned` 的解是合格的，但源紧贴焦散线，参数稍变就会多出一对像。
 
 `source env.sh` 之后也可以直接运行 glafic：`glafic model.input`。
 
@@ -189,12 +215,12 @@ from core.optimize.loss import LossConfig
 out = "runs/example_py"
 os.makedirs(out, exist_ok=True)
 
-cfg, issues = glade.load_config(["core/examples/example.dat"], backend="cpu")
+cfg, issues = glade.load_config(["core/examples/example.dat"])
 for i in issues:
     print(i)                                    # [error] / [warning] 文件:行号: 信息
 assert not glade.has_errors(issues)
 
-result = glade.optimize(cfg, backend="cpu")     # 算法由 OPTIMIZER 键或 algorithm= 决定
+result = glade.auto(cfg)                        # Auto FIT；glade.plan_auto(cfg).describe() 只看方案
 print(result.loss, result.fitted)               # 损失值；{参数名: 拟合值}
 
 obs = glade.build_obs(cfg)
@@ -205,7 +231,7 @@ report = glade.verify_with_glafic(result.scene, obs, out, loss_cfg=loss_cfg,
                                   opt_loss=result.loss)         # 独立复核
 
 cfg.algorithm.update(auto_check=False, MCMC_NSTEPS=500, MCMC_WORKERS=4)   # 改写 4.5 的键
-mres = glade.run_mcmc(result.problem, obs, loss_cfg, backend="cpu",
+mres = glade.run_mcmc(glade.build_problem(cfg), obs, loss_cfg, backend="cpu",
                       best_x=result.x,                          # None = 在搜索范围内均匀出发
                       mcmc_cfg=glade.MCMCConfig.from_cfg(cfg))
 glade.plot_mcmc(mres, out)                                      # mcmc_corner.png、mcmc_trace.png
@@ -218,8 +244,9 @@ print(mres.summary)
 | `lint_text(text)` → `(cfg, issues)` | 校验一段输入文件文本 |
 | `has_errors(issues)` | 是否存在错误 |
 | `cfg.algorithm` | 字典，存放 4.5、4.6 的键；`cfg.algorithm["键"] = 值` 在 Python 中改写 |
-| `optimize(cfg, backend="cpu", algorithm=None, checkpoint=None, base_dir=None)` → `OptResult` | 优化。`checkpoint=路径` 开启自动保存与续跑；`base_dir` 为延展源文件相对路径的基准目录 |
-| `run_fine_tuning(cfg, backend="cpu", checkpoint_dir=None)` → `FineTuningResult` | 执行 `fine_tuning` 分轮优化，最终结果在 `.winner`（`optimize` 不执行 `fine_tuning` 键） |
+| `auto(cfg, task="fit", backend="auto", seeds=(), constraints=(), checkpoint=None)` → `OptResult` | 执行 3.2 的自动任务。`seeds=[旧结果]` 给出起始解；`constraints=[glade.Circle("sie1.x", "sie1.y", (0, 0), 0.05)]` 限制在圆内 |
+| `optimize(cfg, backend="auto", algorithm=None, checkpoint=None, base_dir=None)` → `OptResult` | 用 `algorithm` 或文件里的 `OPTIMIZER` 优化，都没写时等同 `auto`。`checkpoint=路径` 开启自动保存与续跑；`base_dir` 为延展源文件相对路径的基准目录 |
+| `run_fine_tuning(cfg, backend="cpu", checkpoint_dir=None)` → `FineTuningResult` | 执行 `fine_tuning` 分轮优化，最终结果在 `.winner`（`auto` 也会执行，但只返回最终结果） |
 | `OptResult` | `.loss`、`.fitted`、`.x`（搜索空间中的向量，对数搜索的维度为 log10 值）、`.scene`、`.problem`、`.algorithm` |
 | `build_obs(cfg)` | 观测数据 |
 | `make_triptych(result, obs, 文件)`、`make_extend_figure(result, 文件)` | 点源 / 延展源结果图 |
@@ -248,6 +275,28 @@ glade.set_loss(cfg, "chi2_pos + chi2_mag")
 glade.set_loss(cfg, preset="hinge")
 glade.set_loss(cfg, my_loss, target="Loss_2")      # fine_tuning 第 2 轮
 ```
+
+接入自己的优化器，只需写一个带 `optimize` 方法的类：
+
+```python
+import numpy as np
+
+class RandomSearch:
+    def optimize(self, problem, evaluator, budget):
+        low, high = np.asarray(problem.bounds).T
+        X = np.random.default_rng(1).uniform(low, high, (budget, problem.ndim))
+        return X[evaluator.batch(X).argmin()]       # 返回损失最低的一组参数
+
+glade.register_optimizer("random", RandomSearch)
+result = glade.optimize(cfg, algorithm="random", options={"budget": 20})
+```
+
+| 函数 | 作用 |
+|---|---|
+| `register_optimizer(名字, 类)` | 注册优化器，用 `algorithm=名字` 调用 |
+| `register_backend(名字, 类)` | 注册求像引擎，用 `backend=名字` 调用。类要提供 `compute_images(scene)`，返回 `[(x, y, 带符号的放大率), ...]` |
+| `register_model(glade.ModelSpec(...), backend=名字)` | 为自己的引擎声明新的透镜模型 |
+| `register_analysis(名字, 函数)` | 注册结果处理函数，用 `glade.analyze(名字, result)` 调用 |
 
 已有的 glafic 脚本只需改 import 一行：
 
@@ -405,7 +454,7 @@ obs_mag_errors_list     = [0.10, 0.39, 0.32, 0.23]    # 每个像都要有误差
 | `obs_parity_list` | 各像的 glafic 宇称标志，默认 0（不使用） |
 | `chi2_splane`、`chi2_checknimg`、`chi2_usemag`、`chi2_restart`、`ran_seed`、`obs_gain`、`obs_ncomb`、`obs_readnoise`、`flag_extnorm` | 原样传给 glafic 的同名设置 |
 
-文件路径为字符串，相对路径先相对第一个输入文件所在目录解析。延展源拟合中四个观测数组可以省略（要给就四个都给）；`source_x`、`source_y` 由引擎逐候选求解，不是搜索维度；只能用 `OPTIMIZER = 'DE'`，不支持 `fine_tuning`、`calcimage` 和 `amoeba`。
+文件路径为字符串，相对路径先相对第一个输入文件所在目录解析。延展源拟合中四个观测数组可以省略（要给就四个都给）；`source_x`、`source_y` 由引擎逐候选求解，不是搜索维度；只能用 DE（Auto 会自动选它），不支持 `fine_tuning`、`calcimage` 和 `amoeba`。
 
 ### 4.4 Lens
 
@@ -479,7 +528,7 @@ obs_mag_errors_list     = [0.10, 0.39, 0.32, 0.23]    # 每个像都要有误差
 
 | 键 | 默认值 | 含义 |
 |---|---|---|
-| `OPTIMIZER` | `'DE'` | 优化算法：`'DE'`、`'BIPOP-CMA-ES'`（或简写 `'CMA-ES'`）、`'jSO'`，不区分大小写 |
+| `OPTIMIZER` | `'auto'` | 优化算法：`'auto'`、`'hybrid'`、`'substructure'`（[4.5.j](#45j-auto-hybrid-substructure)）、`'DE'`、`'BIPOP-CMA-ES'`（或简写 `'CMA-ES'`）、`'jSO'`，不区分大小写。在 WebUI、命令行或 Python 里指定的算法优先 |
 | `Iteration_autosave` | 全程的 1/4 | 每隔多少次迭代保存一次断点并刷新临时结果；`0` = 只在结束时保存。单位：DE 为代，CMA-ES 与 jSO 为初始种群大小的一代，MCMC 为步 |
 | `missing_img_penalty` | 0 | 预测像少于观测像时：`0` = 该候选直接作废；大于 0 = 按已有的像计分，每缺一个像再加这个数 |
 | `abs_mag` | `True` | `True` = 放大率取绝对值比较；`False` = 带符号比较 |
@@ -650,6 +699,19 @@ fine_tuning_diversity = 0.1
 - 只对点源拟合有效，`amoeba` 方式不检查。
 - 优化结束后的复核（`glafic_verified = True`）对最优解的每个像再检查一遍，在日志的 `-- micro-image audit --` 下逐像打印微像个数 `n_micro` 和它们的 `sum|mu|`，以及按 `sum|mu|` 重算的 `physical loss`。出现 `FAKE SOLUTION` 警告时以 `physical loss` 为准。
 - 警告：`auto_check` 会大幅放缓含子结构模型的优化，MCMC 尤其明显。确信模型不会产生微像时设 `auto_check = 0`。
+
+#### 4.5.j auto, hybrid, substructure
+
+| `OPTIMIZER` | 作用 |
+|---|---|
+| `'auto'`（默认） | 自动选择：点源用 `hybrid`，有位置可动的子结构时用 `substructure`，延展源、流量比等用 DE |
+| `'hybrid'` | 全局搜索，加上沿损失下降方向的精修 |
+| `'substructure'` | 先扫描子结构的位置，再和主透镜一起拟合 |
+
+- `hybrid` 和 `substructure` 需要 PyTorch，只支持 `sie`、`pow`、`pert`、`sers`、`anfw`、`nfw`、`point`、`king`，全部组件在同一红移，放大率按绝对值比较（`mag_type = 'abs'`、`abs_mag = True`）。
+- 读取 `CMAES_MAXEVALS`、`CMAES_POPSIZE`、`CMAES_SEED` 和 `CMAES_STOP_AT_LOSS`（[4.5.d](#45d-cma-es)）。`auto` 自己定种群大小，`CMAES_MAXEVALS` 只作上限。
+- 损失函数带分档或阈值时往往有多个局部最优，换几个 `CMAES_SEED` 比较。
+- 参数多时一次拟合可能要十几分钟；设置 `CMAES_STOP_AT_LOSS` 可以在达标时提前结束。
 
 ### 4.6 Loss Function
 v0.8版本之后支持自定义Loss Function

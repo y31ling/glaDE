@@ -327,7 +327,7 @@ _reg(ModelSpec(
 GLAFIC_NPARAM = 7
 
 # Backends and the model keywords each one supports.
-BACKENDS = ("cpu", "gpu", "glafic")
+BACKENDS = ("cpu", "gpu", "glafic", "auto")
 GPU_MODELS = frozenset(k for k, m in MODELS.items() if m.gpu)
 ALL_MODELS = frozenset(MODELS)
 
@@ -350,11 +350,15 @@ def is_extend_model(key: str) -> bool:
 
 
 def is_backend(name: str) -> bool:
-    return name in BACKENDS
+    from ..plugins import has_backend
+    return name in BACKENDS or has_backend(name)
 
 
 def supports(backend: str, model_key: str) -> bool:
     """Whether *backend* can run *model_key*."""
+    from ..plugins import model_backend
+    if owner := model_backend(model_key):
+        return backend.lower().replace("_", "-") == owner
     if backend == "gpu":
         return model_key in GPU_MODELS
     # cpu (glafic bindings) and glafic-direct support every known model.

@@ -30,8 +30,8 @@
   <!-- ============ FindImage page ============ -->
   <main id="page-findimage" class="page active">
     <aside id="findimage-rail">
-      <div class="rail-title" data-i18n="fi.backend">Backend</div>
-      <button id="fi-settings-btn" class="pipeline-settings-btn" data-i18n-title="fi.settings_title" title="Pipeline settings">
+      <div class="rail-title" data-i18n="fi.backend">Run settings</div>
+      <button id="fi-settings-btn" class="pipeline-settings-btn" data-i18n-title="fi.settings_title" title="Pipeline settings" aria-expanded="false" aria-controls="fi-settings-panel">
         <img src="/static/icons/FindImageSetting.png" alt="Pipeline settings" />
       </button>
       <div id="fi-pipeline" class="pipeline-display"></div>
@@ -54,6 +54,7 @@
                     data-i18n-title="fi.resume_hint" title="Continue an interrupted run from its last autosave">&#10226; Resume&hellip;</button>
           </div>
           <div id="fi-terminal-wrap" class="fi-terminal-wrap">
+            <div id="fi-plan-strip" class="plan-strip hidden" aria-live="polite"></div>
             <div class="panel-head term-head">
               <span id="term-title" data-i18n="fi.term_title">Terminal output</span>
               <span id="term-state" class="term-state"></span>

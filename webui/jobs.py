@@ -19,7 +19,7 @@ import tempfile
 import threading
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Iterator, Optional
 
@@ -119,6 +119,7 @@ class Job:
     pid: Optional[int] = None
     created: str = ""
     resumed: int = 0          # how many times this job was resumed (V0.8.2)
+    auto_request: Optional[dict] = None
 
 
 class JobManager:
@@ -132,7 +133,9 @@ class JobManager:
     # -- environment + command ----------------------------------------------
     def _python(self) -> str:
         venv = os.path.join(self.root, ".venv", "bin", "python")
-        return venv if os.path.exists(venv) else "python3"
+        if os.path.isfile(os.path.join(self.root, "bootstrap_linux.sh")) and os.path.exists(venv):
+            return venv
+        return sys.executable
 
     def _env_exports(self) -> str:
         pythonpath = os.pathsep.join([
@@ -151,9 +154,16 @@ class JobManager:
         force_arg = " --force" if force else ""
         opt_arg = (f" --optimizer {shlex.quote(job.optimizer)}"
                    if job.optimizer else "")
+        if job.auto_request is not None:
+            # Only the normalized request goes to the worker. In particular a
+            # browser upload never becomes a shell argument or a server path.
+            path = os.path.join(job.job_dir, "auto_request.json")
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump(job.auto_request, fh, allow_nan=False)
+            opt_arg = f" --auto-request {shlex.quote(path)}"
         run = (f"{shlex.quote(self._python())} -u "
-               f"{shlex.quote(os.path.join('webui', 'runjob.py'))} "
-               f"--backend {job.backend} --mode {shlex.quote(job.mode)} "
+               f"{shlex.quote(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'runjob.py'))} "
+               f"--backend {shlex.quote(job.backend)} --mode {shlex.quote(job.mode)} "
                f"--out {shlex.quote(job.job_dir)} "
                f"--files {files_arg}{opt_arg}{force_arg}")
         # cd, set env, run, tee to log, keep the window open afterwards.
@@ -179,15 +189,16 @@ class JobManager:
             os.chmod(script_path, 0o755)
             p = subprocess.Popen(["open", "-a", "Terminal", script_path])
             return "Terminal.app", p.pid
-        if shutil.which("gnome-terminal"):
+        graphical = os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")
+        if graphical and shutil.which("gnome-terminal"):
             p = subprocess.Popen(
                 ["gnome-terminal", "--title", title, "--", "bash", "-lc", bash_cmd])
             return "gnome-terminal", p.pid
-        if shutil.which("x-terminal-emulator"):
+        if graphical and shutil.which("x-terminal-emulator"):
             p = subprocess.Popen(
                 ["x-terminal-emulator", "-T", title, "-e", "bash", "-lc", bash_cmd])
             return "x-terminal-emulator", p.pid
-        if shutil.which("xterm"):
+        if graphical and shutil.which("xterm"):
             p = subprocess.Popen(["xterm", "-T", title, "-e", "bash", "-lc", bash_cmd])
             return "xterm", p.pid
         if shutil.which("tmux"):
@@ -195,12 +206,14 @@ class JobManager:
             return "tmux", None
         # last resort: detached background process (no visible window)
         p = subprocess.Popen(["bash", "-lc", bash_cmd], start_new_session=True,
+                             stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return "detached", p.pid
 
     # -- public API ----------------------------------------------------------
     def start(self, backend: str, files: list, mode: str = "findimage",
-              force: bool = False, optimizer: Optional[str] = None) -> Job:
+              force: bool = False, optimizer: Optional[str] = None,
+              auto_request: Optional[dict] = None) -> Job:
         job_id = (datetime.now().strftime("%y%m%d_%H%M%S") + "_" + uuid.uuid4().hex[:4])
         job_dir = os.path.join(self.runs_dir, job_id)
         os.makedirs(job_dir, exist_ok=True)
@@ -208,7 +221,7 @@ class JobManager:
         open(log_path, "w").close()  # create empty log immediately for tailing
 
         job = Job(id=job_id, backend=backend, files=list(files), job_dir=job_dir,
-                  log_path=log_path, mode=mode, optimizer=optimizer,
+                  log_path=log_path, mode=mode, optimizer=optimizer, auto_request=auto_request,
                   created=datetime.now().isoformat(timespec="seconds"))
         bash_cmd = self._build_command(job, force)
         job.terminal, job.pid = self._spawn_terminal(bash_cmd, f"GLADE {job_id}")
@@ -344,10 +357,12 @@ class JobManager:
                     os.path.getmtime(job_dir)).isoformat(timespec="seconds")
             except OSError:
                 created = ""
-            job = Job(id=job_id, backend=st.get("backend") or "cpu", files=files,
+            auto = st.get("auto_request")
+            job = Job(id=job_id, backend=(auto or {}).get("backend") or st.get("backend") or "cpu",
+                      files=files, auto_request=auto,
                       job_dir=job_dir, log_path=os.path.join(job_dir, "job.log"),
-                      mode=st.get("mode") or "findimage",
-                      optimizer=st.get("optimizer") or None,
+                      mode="findimage" if auto else st.get("mode") or "findimage",
+                      optimizer=None if auto else st.get("optimizer") or None,
                       created=created,
                       resumed=int(st.get("resume_count") or 0))
         # Stamp the resume into status.json BEFORE spawning: the old file

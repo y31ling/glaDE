@@ -362,7 +362,7 @@ class BatchedGPUObjective:
             ax_f = ay_f = kap_f = g1_f = g2_f = z
 
         # auto_check (hidden .dat key, default True): in-loop micro-image
-        # protection (plan §5a). False leaves every original tensor op — and
+        # protection. False leaves every original tensor op — and
         # therefore the same-seed bit-identity guarantees — untouched.
         # 2 = strict audit gates (V0.7.3): micro-solve only a candidate whose
         # PLAIN loss beats the previous generation's best AND whose actual
@@ -940,7 +940,7 @@ class BatchedGPUObjective:
                 continue
             ims.append((x, y, m))
 
-    # -- in-loop micro-image protection (auto_check; plan §5a) ----------------
+    # -- in-loop micro-image protection (auto_check) ----------------
     # AUDIT_N x AUDIT_N uniform seeds per local box; two boxes per triggered
     # (candidate, image) pair: perturber +-20 theta and image +-max(3d, 5 theta)
     _AUDIT_N = 21

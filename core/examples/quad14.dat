@@ -1,0 +1,47 @@
+# An invented quad: two Sersic components with fixed photometric shapes and a
+# separate elliptical NFW halo, 14 free parameters. The images were computed
+# from a chosen model, and noise of the stated size was added. Positions in
+# mas, model coordinates in arcsec. Both Sersic centres must stay within 50 mas
+# of the observation origin. Give the same two Circle objects to the Python
+# optimizer for smooth proposals inside the disks.
+omega = 0.3
+lambda_cosmo = 0.7
+weos = -1.0
+hubble = 0.7
+xmin, ymin = -1.6, -1.6
+xmax, ymax = 1.6, 1.6
+pix_ext = 0.02
+pix_poi = 0.2
+maxlev = 6
+lens_z = 0.4
+source_z = 1.5
+obs_positions_mas_list = [[-470.3, -872.7], [621.3, -618.3], [833.3, 575.7], [-550.9, 515.8]]
+obs_magnifications_list = [5.25, -4.89, 5.28, -2.8]
+obs_mag_errors_list = [0.26, 0.24, 0.25, 0.14]
+obs_pos_sigma_mas_list = [2.0, 2.0, 2.0, 2.0]
+center_offset_x = 0.02
+center_offset_y = -0.01
+obs_x_flip = False
+abs_mag = True
+center_image_ignore = True
+ignore_center_mag = 0.4
+ignore_global_mag = 0.1
+source_x = {-0.2,0.2}
+source_y = {-0.2,0.2}
+'sers1': (1l, 'sers', lens_z, {5e9,1e12}, {-0.07,0.03}, {-0.04,0.06}, 0.18, 38.0, 0.42, 2.4)
+'sers2': (2l, 'sers', lens_z, {5e9,1e12}, {-0.07,0.03}, {-0.04,0.06}, 0.46, 31.0, 1.15, 1.0)
+'anfw1': (3l, 'anfw', lens_z, {1e11,1e14}, {-0.2,0.2}, {-0.2,0.2}, {0.01,0.8}, {0,180}, {1,60})
+OPTIMIZER = 'hybrid'
+CMAES_WORKERS = 1
+CMAES_SEED = 21
+CMAES_MAXEVALS = 8000
+CMAES_POPSIZE = 80
+Draw_Graph = False
+MCMC_ENABLED = False
+######
+Loss = chi2_pos + chi2_mag
+if (sers1_x+0.02)**2 + (sers1_y-0.01)**2 > 0.05**2:
+    Loss = INVALID
+if (sers2_x+0.02)**2 + (sers2_y-0.01)**2 > 0.05**2:
+    Loss = INVALID
+######

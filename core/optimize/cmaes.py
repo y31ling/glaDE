@@ -299,7 +299,8 @@ class _SingleRun:
 def run_cmaes(objective, bounds, cfg: CMAESConfig,
               on_iteration: IterCallback = None,
               record_population: bool = True,
-              checkpoint: Optional[Checkpointer] = None) -> CMAESResult:
+              checkpoint: Optional[Checkpointer] = None, *,
+              stop_requested=None) -> CMAESResult:
     """BIPOP-CMA-ES over ``bounds`` (search space; mass dims already log10).
 
     ``checkpoint`` (V0.8.2) autosaves the whole BIPOP state -- the current
@@ -308,6 +309,8 @@ def run_cmaes(objective, bounds, cfg: CMAESConfig,
     generations (``every * lambda_def`` evaluations, so a doubled-lambda
     restart keeps the same cadence), and resumes from an existing file
     bit-identically. A completed checkpoint returns its result at once.
+    An optional stop_requested() predicate lets a strategy check its own
+    audited objective, independently of the population ranking score.
     """
     lb = np.array([b[0] for b in bounds], dtype=float)
     ub = np.array([b[1] for b in bounds], dtype=float)
@@ -397,7 +400,7 @@ def run_cmaes(objective, bounds, cfg: CMAESConfig,
             # one more restart -- only a RAISED budget re-opens it)
             print(f"  [resume] {checkpoint.path}: BIPOP-CMA-ES already finished "
                   f"({st.get('final_stop_reason', '')}, generation {it_global}, "
-                  f"loss {best_f:.6g}); nothing to optimize", flush=True)
+                  f"loss {resumed['best_f']:.6g}); nothing to optimize", flush=True)
             return CMAESResult(
                 x=np.asarray(resumed["best_x"], dtype=float),
                 fun=float(resumed["best_f"]), nit=it_global,
@@ -507,6 +510,9 @@ def run_cmaes(objective, bounds, cfg: CMAESConfig,
                 # --- user termination on the incumbent -------------------
                 # After the emit, so the generation that triggers the stop is
                 # still recorded and drawn.
+                if stop_requested is not None and stop_requested():
+                    stop_reason = "VerifiedTarget"
+                    break
                 if cfg.stop_at_loss is not None and best_f <= cfg.stop_at_loss:
                     converged = True
                     stop_reason = (f"StopAtLoss (best {best_f:.6g} <= "

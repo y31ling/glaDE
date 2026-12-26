@@ -4,10 +4,15 @@ from __future__ import annotations
 import os
 from typing import Optional
 
-import matplotlib
-matplotlib.use("Agg")  # noqa: E402
-import matplotlib.pyplot as plt  # noqa: E402
-import numpy as np  # noqa: E402
+import numpy as np
+
+
+def _pyplot():
+    # Importing GLADE's sampling API does not require the plotting extra.
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    return plt
 
 
 # Cap the number of points/steps/walkers actually drawn so a huge run (many
@@ -29,6 +34,7 @@ def plot_corner(samples, labels, is_log, output_file, truths=None,
                 suptitle: Optional[str] = None):
     """Corner plot. ``truths`` (DE best, search space) draws red lines; pass None
     for MCMC-only so no truth line appears. Returns ``output_file``."""
+    plt = _pyplot()
     import corner
     disp = _disp_labels(labels, is_log)
     samples = np.asarray(samples)
@@ -62,6 +68,7 @@ def plot_trace(chain, labels, is_log, burnin, output_file):
                                               replace=False)
         chain = chain[:, idx, :]
     disp = _disp_labels(labels, is_log)
+    plt = _pyplot()
     fig, axes = plt.subplots(ndim, 1, figsize=(9, 1.7 * ndim + 1), sharex=True,
                              squeeze=False)
     for i in range(ndim):

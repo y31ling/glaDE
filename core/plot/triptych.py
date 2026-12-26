@@ -76,22 +76,23 @@ def _draw_image_plane(ax, obs_pos, pred_pos, crit_segments, caus_segments,
 
     ax.scatter(obs_pos[:, 0], obs_pos[:, 1], marker="*", s=200, color="gold",
                edgecolors="black", linewidths=1.5, label="Observed", zorder=5)
-    ax.scatter(pred_pos[:, 0], pred_pos[:, 1], marker="x", s=100, color="red",
-               linewidths=2.5, label="Predicted", zorder=4)
+    ax.scatter(pred_pos[:, 0], pred_pos[:, 1], marker="x", s=60, color="red",
+               linewidths=1.6, label="Predicted", zorder=7)
     for i, (xo, yo) in enumerate(obs_pos, start=1):
         ax.text(xo + 0.01, yo + 0.01, f"{i}", va="bottom", ha="left",
                 fontsize=11, fontweight="bold", color="darkblue")
 
     if subhalos:
         for (xs, ys, label) in subhalos:
-            ax.scatter(xs, ys, marker="D", s=150, color=subhalo_color,
-                       edgecolor="black", linewidth=2, zorder=10, alpha=0.9)
-            ax.text(xs, ys - 0.025, label, va="top", ha="center", fontsize=8,
-                    fontweight="bold", color=subhalo_color,
+            ax.scatter(xs, ys, marker="D", s=122, facecolors="none",
+                       edgecolors=subhalo_color, linewidths=1.5, zorder=6)
+            dy = .075 * (ax.get_ylim()[1] - ax.get_ylim()[0])
+            ax.text(xs, ys - dy, label, va="top", ha="center", fontsize=8,
+                    fontweight="bold", color=subhalo_color, zorder=9,
                     bbox=dict(boxstyle="round,pad=0.3", facecolor="white",
                               edgecolor=subhalo_color, alpha=0.9))
-        ax.scatter([], [], marker="D", s=150, color=subhalo_color,
-                   edgecolor="black", linewidth=2, label="Sub-halo")
+        ax.scatter([], [], marker="D", s=100, facecolors="none", edgecolors=subhalo_color,
+                   linewidths=1.5, label="Sub-halo")
 
     ax.set_aspect("equal", adjustable="box")
     ax.set_xlabel("Δx [arcsec]", fontsize=12, fontweight="bold")

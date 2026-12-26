@@ -731,27 +731,33 @@ class BasinArchive:
             self.fs.append(float(f))
 
 
-def select_diverse(xs, fs, bounds, top_k: int, diversity: float) -> list:
+def select_diverse(xs, fs, bounds, top_k: int, diversity: float, angles=None) -> list:
     """Greedy best-first pick of up to *top_k* mutually-diverse candidates.
 
     Two candidates are diverse when at least one search dimension differs by
     ``>= diversity`` of that dimension's bound width (normalized L_inf).
     Candidates at/above ``INVALID_LOSS`` (engine error / hard-rejected image
-    count) never seed a chain. Returns indices into *xs* (may be fewer than
-    *top_k*).
+    count) never seed a chain. *angles* marks the dimensions that repeat after
+    180 degrees. Returns indices into *xs* (may be fewer than *top_k*).
     """
     from .objective import INVALID_LOSS
     if not fs:
         return []
     width = np.array([hi - lo for lo, hi in bounds], dtype=float)
     width[width <= 0.0] = 1.0
+    def distance(a, b):
+        gap = np.abs(a - b)
+        if angles is not None:
+            gap = np.where(angles, np.abs((gap + 90.) % 180. - 90.), gap)
+        return np.max(gap / width)
+
     order = np.argsort(fs)
     picked: list = []
     for i in order:
         if fs[i] >= INVALID_LOSS:
             break                    # ascending order: the rest are invalid too
         xi = xs[i]
-        if any(np.max(np.abs(xi - xs[p]) / width) < diversity for p in picked):
+        if any(distance(xi, xs[p]) < diversity for p in picked):
             continue
         picked.append(int(i))
         if len(picked) >= top_k:

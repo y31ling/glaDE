@@ -77,7 +77,7 @@ class Objective:
         self.problem = problem
         self.obs = obs
         self.loss_cfg = loss_cfg
-        # auto_check: in-loop micro-image protection (plan §5b). When True and
+        # auto_check: in-loop micro-image protection. When True and
         # a compact perturber sits within its trigger radius of a matched
         # image, that image's magnification is replaced by the local cluster
         # Sigma|mu| via a second zoomed engine cycle. False (or no trigger)

@@ -1,6 +1,6 @@
 # GLADE User Manual
 
-Version V0.8.3
+Version V0.9.0
 
 1. [Supported systems and requirements](#1-supported-systems-and-requirements)
 2. [Installation, update and uninstallation](#2-installation-update-and-uninstallation)
@@ -29,7 +29,7 @@ Version V0.8.3
 
 - An NVIDIA card + a CUDA build of PyTorch. AMD and Intel cards and Apple MPS are not supported.
 - Under WSL2 only the NVIDIA driver on the Windows side is needed.
-- Without PyTorch the CPU backend is fully functional and the GPU backend is unavailable.
+- Without PyTorch the GPU backend is unavailable, Auto FIT can only use DE, and `refine` and `feasibility` cannot be used either. Without an NVIDIA card, the CPU build of PyTorch is recommended.
 - For GPU memory requirements see [4.5.f](#45f-cpu-or-gpu).
 
 ---
@@ -50,7 +50,7 @@ The script presents three menus in turn:
 |---|---|
 | Action | `[1] Install` (default); `[2] Uninstall` |
 | Install mode | `[1] Virtual environment` (default; dependencies are installed into a virtual environment in `.venv/`); `[2] Global / System Python` (dependencies are installed into the global Python) |
-| GPU | `[1] Skip` (default); `[2] NVIDIA GPU` (CUDA build of PyTorch); `[3] CPU-only PyTorch` |
+| GPU | `[1] Skip` (default); `[2] NVIDIA GPU` (CUDA build of PyTorch); `[3] CPU-only PyTorch`. `[2]` or `[3]` is recommended ([1.2](#12-gpu-requirements-optional)) |
 
 When the installation finishes, `env.sh` and `run_webui.sh` are created in the repository root. Before using the command line or the Python library, run in every new terminal:
 
@@ -101,7 +101,17 @@ bash update.sh
 | `[1] Update from GitHub` (default) | Pulls the latest code of the current branch (local changes are stashed and restored automatically); recompiles glafic when its source has changed; installs newly added Python dependencies; finally offers the GPU install |
 | `[2] Add / update GPU support` | Installs or updates PyTorch only; same as `bash update.sh gpu` |
 
-### 2.5 Uninstall
+### 2.5 pip installation
+
+When only the Python part of GLADE is needed, glafic need not be compiled:
+
+```bash
+pip install .                   # in the repository root; ".[gpu]" also installs PyTorch
+```
+
+This is enough to parse input files and to connect your own image engine and optimizer ([3.3](#33-method-3-python-library)); the built-in fits still need glafic. After an installation as in 2.1, `python tools/build_packages.py` packs glafic and the WebUI into wheels for this machine, in `dist/`.
+
+### 2.6 Uninstall
 
 ```bash
 bash bootstrap_linux.sh         # choose [2] Uninstall and confirm with y
@@ -122,32 +132,43 @@ The macOS script has no uninstall option: delete `.venv/`, `env.sh`, `run_webui.
 GLADE_PORT=8080 ./run_webui.sh     # use another port
 ```
 
-The server listens on `0.0.0.0`, so other machines on the same network can reach it too.
+In FindImage tick the input files and press **Run** to start Auto FIT. Click the fan to choose another task, or switch to **Manual** to pick the backend and the algorithm yourself. The pages are described in the [WebUI guide](WebUI_Guide_en.md).
 
-For how to use the WebUI, see the WebUI documentation.
+The server listens on `0.0.0.0`, so other machines on the same network can reach it too; use `GLADE_HOST=127.0.0.1 ./run_webui.sh` to allow this computer only.
 
 ### 3.2 Method 2: Command line
 
 ```bash
 source env.sh
-python webui/runjob.py --backend cpu --mode findimage \
-       --out runs/example --files core/examples/example.dat
+python webui/runjob.py --out runs/example --files core/examples/example.dat
 ```
 
 | Argument | Values | Meaning |
 |---|---|---|
-| `--backend` | `cpu` / `gpu` / `glafic` | Required. Compute backend: `cpu` = the glafic library; `gpu` = Rhongomyniad; `glafic` goes with `--mode amoeba` |
+| `--backend` | `auto` / `cpu` / `gpu` / `glafic` | Default `auto`: runs Auto FIT whatever the `OPTIMIZER` of the file. With `cpu` or `gpu` the `OPTIMIZER` is used, or DE if the file has none; for Auto on the CPU only, write `--task fit --backend cpu`. `glafic` goes with `--mode amoeba` |
+| `--task` | see the table below | Automatic task, default `fit` |
+| `--initial` | path | Starting solution: a `best_params.txt`, a `.dat` with all parameters fixed, or JSON |
+| `--q-max` | positive number | Limit of `feasibility`, default 3 |
+| `--circle` | `X Y XC YC R` | Keeps two parameters inside a circle: two parameter names, centre and radius (model coordinates, arcsec). Can be repeated |
 | `--mode` | see the table below | Run mode, default `findimage` |
 | `--files` | one or more files | Required. `.dat` input files (for the rules for merging several files see [4.8.g](#48g-multiple-files)) or a glafic input file ([4.7](#47-glafic-compatibility)) |
 | `--out` | directory | Required. Output directory, created if it does not exist |
-| `--optimizer` | `DE` / `BIPOP-CMA-ES` / `jSO` | Overrides the `OPTIMIZER` key of the file |
+| `--optimizer` | `auto` / `DE` / `BIPOP-CMA-ES` / `jSO` / `hybrid` / `substructure` | Overrides the `OPTIMIZER` key of the file |
 | `--fresh` | — | Ignore any checkpoint in the output directory and start from scratch; the old checkpoint is renamed to `*.bak-<time>` |
 | `--seed-params` | path of a `best_params.txt` | With `--mode mcmc`, start the walkers from this set of parameters |
 | `--checkpoint` | path | MCMC chain file, default `<out>/mcmc_chain.h5` |
 
+| `--task` | What it does |
+|---|---|
+| `fit` | Fits from scratch. The device, algorithm and budget are chosen from the model and the hardware |
+| `refine` | Goes on from the solution given by `--initial` |
+| `feasibility` | Stops at the first valid solution: no image is off in position or magnification by more than `--q-max` times its error. Only hard limits such as `Loss = INVALID` and `--circle` are respected |
+| `verify` | Checks a model whose parameters are all fixed |
+| `shape` | Allowed range of the parameters (in development) |
+
 | `--mode` | What it does |
 |---|---|
-| `findimage` | Optimize; the algorithm is set by the `OPTIMIZER` key |
+| `findimage` | Optimize |
 | `de+mcmc` | Optimize, then run MCMC starting from the best solution |
 | `mcmc` | MCMC only |
 | `calcimage` | No optimization; only compute the images at the given parameters. `{lo, hi}` takes the midpoint of the interval (the geometric mean for parameters searched in log10). Point sources only |
@@ -157,7 +178,7 @@ On success the last line printed is `RUN_COMPLETE` and the exit code is 0; on fa
 
 **Resuming.** Run the same command again into the same `--out` directory and the run continues from the last autosave (for the save interval see `Iteration_autosave` in [4.5.a](#45a-general)). Between the two runs you may change the budget (`DE_MAXITER`, `CMAES_MAXEVALS`, `JSO_MAXEVALS`), early stopping and tolerances, the number of processes, the plotting keys, `chunk_size` and all `MCMC_*` keys; changing anything else (search ranges, observations, loss function, backend, algorithm, ...) is an error, in which case add `--fresh` to start over.
 
-**Output directory.**
+#### Output directory
 
 | File | Content |
 |---|---|
@@ -165,6 +186,9 @@ On success the last line printed is `RUN_COMPLETE` and the exit code is 0; on fa
 | `best_params.txt` | Best parameters, one `name = value` per line |
 | `glade_output_<dirname>.dat` | The complete input file with the best solution written back (every `{lo, hi}` replaced by its fitted value); it can be run again directly |
 | `result.png` | Result figure: position residual of each image, magnifications (observed and predicted; flux ratios when `mag_type = 'ratio'`), image plane (observed images, predicted images, critical curves, caustics) |
+| `auto_plan.json` | Device, algorithm and settings chosen by Auto |
+| `archive.json`, `model_*.dat` | The valid solutions found by Auto; `model_000.dat` is the best one |
+| `witness.dat` | The valid solution found by `feasibility`, with all parameters fixed |
 | `autosave/` | Checkpoints |
 | `glafic_verify.input`, `glafic_verify_point.dat`, `micro_zoom_*` | glafic files used by the independent verification when `glafic_verified = True` |
 | `iterations/iteration_NNNN.png` | Population plot of each iteration when `Draw_Graph = 1` |
@@ -174,6 +198,8 @@ On success the last line printed is `RUN_COMPLETE` and the exit code is 0; on fa
 | `amoeba_*`, `<prefix>_optresult.dat`, `<prefix>_point.dat`, `<prefix>_crit.dat` | Input and output of glafic in `amoeba` mode |
 
 The values in `best_params.txt` and `status.json` are physical values. In `mcmc_summary.txt` parameters searched in log10 are written as `log10(name) = ...`. The `best_params.txt`, `glade_output_*.dat`, `result.png` and `mcmc_summary.txt` saved automatically during a run are provisional versions; their file header or figure title carries the word autosave.
+
+When no valid solution is found, the closest candidate is returned, and the terminal and the result figure say what is wrong with it. A solution marked `ill-conditioned` is valid, but the source lies right beside a caustic, and a small change of the parameters adds a pair of images.
 
 After `source env.sh` glafic can also be run directly: `glafic model.input`.
 
@@ -189,12 +215,12 @@ from core.optimize.loss import LossConfig
 out = "runs/example_py"
 os.makedirs(out, exist_ok=True)
 
-cfg, issues = glade.load_config(["core/examples/example.dat"], backend="cpu")
+cfg, issues = glade.load_config(["core/examples/example.dat"])
 for i in issues:
     print(i)                                    # [error] / [warning] file:line: message
 assert not glade.has_errors(issues)
 
-result = glade.optimize(cfg, backend="cpu")     # algorithm set by the OPTIMIZER key or algorithm=
+result = glade.auto(cfg)                        # Auto FIT; glade.plan_auto(cfg).describe() only shows the plan
 print(result.loss, result.fitted)               # loss; {parameter name: fitted value}
 
 obs = glade.build_obs(cfg)
@@ -205,7 +231,7 @@ report = glade.verify_with_glafic(result.scene, obs, out, loss_cfg=loss_cfg,
                                   opt_loss=result.loss)         # independent verification
 
 cfg.algorithm.update(auto_check=False, MCMC_NSTEPS=500, MCMC_WORKERS=4)   # override keys of 4.5
-mres = glade.run_mcmc(result.problem, obs, loss_cfg, backend="cpu",
+mres = glade.run_mcmc(glade.build_problem(cfg), obs, loss_cfg, backend="cpu",
                       best_x=result.x,                          # None = start uniformly within the search ranges
                       mcmc_cfg=glade.MCMCConfig.from_cfg(cfg))
 glade.plot_mcmc(mres, out)                                      # mcmc_corner.png, mcmc_trace.png
@@ -218,8 +244,9 @@ print(mres.summary)
 | `lint_text(text)` → `(cfg, issues)` | Validates a piece of input-file text |
 | `has_errors(issues)` | Whether there are any errors |
 | `cfg.algorithm` | Dict holding the keys of 4.5 and 4.6; `cfg.algorithm["key"] = value` overrides them in Python |
-| `optimize(cfg, backend="cpu", algorithm=None, checkpoint=None, base_dir=None)` → `OptResult` | Optimizes. `checkpoint=path` turns on autosave and resume; `base_dir` is the base directory for relative paths of extended-source files |
-| `run_fine_tuning(cfg, backend="cpu", checkpoint_dir=None)` → `FineTuningResult` | Runs the `fine_tuning` multi-round optimization; the final result is in `.winner` (`optimize` does not act on the `fine_tuning` key) |
+| `auto(cfg, task="fit", backend="auto", seeds=(), constraints=(), checkpoint=None)` → `OptResult` | Runs the automatic tasks of 3.2. `seeds=[earlier result]` gives the starting solution; `constraints=[glade.Circle("sie1.x", "sie1.y", (0, 0), 0.05)]` keeps it inside a circle |
+| `optimize(cfg, backend="auto", algorithm=None, checkpoint=None, base_dir=None)` → `OptResult` | Optimizes with `algorithm` or the `OPTIMIZER` of the file; without either it is the same as `auto`. `checkpoint=path` turns on autosave and resume; `base_dir` is the base directory for relative paths of extended-source files |
+| `run_fine_tuning(cfg, backend="cpu", checkpoint_dir=None)` → `FineTuningResult` | Runs the `fine_tuning` multi-round optimization; the final result is in `.winner` (`auto` runs it too, but returns the final result only) |
 | `OptResult` | `.loss`, `.fitted`, `.x` (vector in search space; dimensions searched in log10 hold log10 values), `.scene`, `.problem`, `.algorithm` |
 | `build_obs(cfg)` | Observations |
 | `make_triptych(result, obs, file)`, `make_extend_figure(result, file)` | Point-source / extended-source result figure |
@@ -248,6 +275,28 @@ glade.set_loss(cfg, "chi2_pos + chi2_mag")
 glade.set_loss(cfg, preset="hinge")
 glade.set_loss(cfg, my_loss, target="Loss_2")      # round 2 of fine_tuning
 ```
+
+To connect your own optimizer, write a class with an `optimize` method:
+
+```python
+import numpy as np
+
+class RandomSearch:
+    def optimize(self, problem, evaluator, budget):
+        low, high = np.asarray(problem.bounds).T
+        X = np.random.default_rng(1).uniform(low, high, (budget, problem.ndim))
+        return X[evaluator.batch(X).argmin()]       # the parameters with the lowest loss
+
+glade.register_optimizer("random", RandomSearch)
+result = glade.optimize(cfg, algorithm="random", options={"budget": 20})
+```
+
+| Function | What it does |
+|---|---|
+| `register_optimizer(name, class)` | Registers an optimizer, used with `algorithm=name` |
+| `register_backend(name, class)` | Registers an image engine, used with `backend=name`. The class provides `compute_images(scene)` and returns `[(x, y, signed magnification), ...]` |
+| `register_model(glade.ModelSpec(...), backend=name)` | Declares a new lens model for your own engine |
+| `register_analysis(name, function)` | Registers a function that processes results, called with `glade.analyze(name, result)` |
 
 An existing glafic script needs only its import line changed:
 
@@ -405,7 +454,7 @@ obs_mag_errors_list     = [0.10, 0.39, 0.32, 0.23]    # every image needs an err
 | `obs_parity_list` | glafic parity flag of each image, default 0 (not used) |
 | `chi2_splane`, `chi2_checknimg`, `chi2_usemag`, `chi2_restart`, `ran_seed`, `obs_gain`, `obs_ncomb`, `obs_readnoise`, `flag_extnorm` | Passed unchanged to the glafic settings of the same names |
 
-File paths are strings; a relative path is resolved first relative to the directory of the first input file. In extended-source fits the four observation arrays may be omitted (if given, give all four); `source_x` and `source_y` are solved by the engine for each candidate and are not search dimensions; only `OPTIMIZER = 'DE'` can be used, and `fine_tuning`, `calcimage` and `amoeba` are not supported.
+File paths are strings; a relative path is resolved first relative to the directory of the first input file. In extended-source fits the four observation arrays may be omitted (if given, give all four); `source_x` and `source_y` are solved by the engine for each candidate and are not search dimensions; only DE can be used (Auto selects it by itself), and `fine_tuning`, `calcimage` and `amoeba` are not supported.
 
 ### 4.4 Lens
 
@@ -479,7 +528,7 @@ At least the first 3 parameters must be written (1 for `gals`); omitted trailing
 
 | Key | Default | Meaning |
 |---|---|---|
-| `OPTIMIZER` | `'DE'` | Optimization algorithm: `'DE'`, `'BIPOP-CMA-ES'` (or `'CMA-ES'` for short), `'jSO'`; case-insensitive |
+| `OPTIMIZER` | `'auto'` | Optimization algorithm: `'auto'`, `'hybrid'`, `'substructure'` ([4.5.j](#45j-auto-hybrid-substructure)), `'DE'`, `'BIPOP-CMA-ES'` (or `'CMA-ES'` for short), `'jSO'`; case-insensitive. An algorithm chosen in the WebUI, on the command line or in Python takes precedence |
 | `Iteration_autosave` | 1/4 of the whole run | Save a checkpoint and refresh the provisional results every this many iterations; `0` = save only at the end. Unit: a generation for DE, a generation of the initial population size for CMA-ES and jSO, a step for MCMC |
 | `missing_img_penalty` | 0 | When fewer images are predicted than observed: `0` = the candidate is rejected; greater than 0 = the images that exist are scored and this number is added for every missing image |
 | `abs_mag` | `True` | `True` = magnifications are compared by absolute value; `False` = compared with their signs |
@@ -650,6 +699,19 @@ When a substructure sits right next to an observed image, that image splits into
 - Valid for point-source fits only; `amoeba` mode is not checked.
 - The verification after the optimization (`glafic_verified = True`) checks every image of the best solution once more. Under `-- micro-image audit --` in the log it prints, image by image, the number of micro-images `n_micro` and their `sum|mu|`, followed by the `physical loss` recomputed with `sum|mu|`. When a `FAKE SOLUTION` warning appears, go by `physical loss`.
 - Warning: `auto_check` slows the optimization of models with substructure considerably, MCMC most of all. Set `auto_check = 0` when you are sure the model cannot produce micro-images.
+
+#### 4.5.j auto, hybrid, substructure
+
+| `OPTIMIZER` | What it does |
+|---|---|
+| `'auto'` (default) | Chooses for you: `hybrid` for a point source, `substructure` when a substructure can move, DE for extended sources, flux ratios and other cases |
+| `'hybrid'` | Global search with refinement along the slope of the loss |
+| `'substructure'` | Scans the positions of the substructures first, then fits them together with the main lens |
+
+- `hybrid` and `substructure` need PyTorch and support `sie`, `pow`, `pert`, `sers`, `anfw`, `nfw`, `point` and `king` only, with all components at one redshift and magnifications compared by absolute value (`mag_type = 'abs'`, `abs_mag = True`).
+- They read `CMAES_MAXEVALS`, `CMAES_POPSIZE`, `CMAES_SEED` and `CMAES_STOP_AT_LOSS` ([4.5.d](#45d-cma-es)). `auto` sets the population size itself and takes `CMAES_MAXEVALS` as an upper limit only.
+- A loss function with tiers or thresholds often has several local optima; compare a few values of `CMAES_SEED`.
+- With many parameters one fit can take more than ten minutes; `CMAES_STOP_AT_LOSS` ends it as soon as the target is reached.
 
 ### 4.6 Loss Function
 Custom loss functions are supported from v0.8 onward.

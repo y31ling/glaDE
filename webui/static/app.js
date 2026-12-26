@@ -61,7 +61,79 @@ const I18N = {
     "nav.clave": "Clave",
     "nav.lang_title": "Switch language (English / 中文)",
     "nav.theme_title": "Toggle dark / light theme",
-    "fi.backend": "Backend",
+    "fi.backend": "Run settings",
+    "fi.auto": "Auto",
+    "fi.manual": "Manual",
+    "fi.task": "Task",
+    "fi.auto_fit": "Auto FIT",
+    "fi.auto_refine": "REFINE",
+    "fi.auto_shape": "SHAPE",
+    "fi.auto_feasibility": "FEASIBILITY",
+    "fi.auto_verify": "VERIFY",
+    "fi.hint_fit": "Find the lowest Loss. Detect and scan movable subhalos.",
+    "fi.hint_refine": "Improve an existing fit within the original bounds.",
+    "fi.hint_shape": "Explore joint models or scan one or two axes.",
+    "fi.shape_view": "SHAPE mode",
+    "fi.shape_corner": "All parameters · Corner",
+    "fi.shape_profile": "1D / 2D profile",
+    "fi.shape_trials": "Joint checks",
+    "fi.shape_open": "Open saved SHAPE",
+    "fi.shape_saved": "View a .npz or .json file without a new run.",
+    "fi.corner_open": "Open corner map ↗",
+    "fi.corner_file": "Offline HTML",
+    "fi.shape_file": "Models .npz",
+    "fi.shape_count": "{0} joint models",
+    "fi.pairs": "Pairs",
+    "fi.hint_feasibility": "Stop at the first model within the q limit.",
+    "fi.hint_verify": "Check images and magnifications for a fixed model.",
+    "fi.auto_plan": "Run preview",
+    "fi.auto_select": "Select model files to preview the method and search sizes.",
+    "fi.auto_loading": "Reading the model…",
+    "fi.auto_why": "GLADE selects the device, optimizer and search sizes. Your model bounds and image thresholds stay in force.",
+    "fi.dims": "{0} free parameters",
+    "fi.population": "Population",
+    "fi.budget": "Global evaluations",
+    "fi.grid": "Subhalo grid",
+    "fi.batch": "Batch limit",
+    "fi.starts": "Alignment starts",
+    "fi.steps": "Initial grid",
+    "fi.depth": "Refinement steps",
+    "fi.discovery": "Candidates",
+    "fi.iter_limit": "Generations",
+    "fi.seed": "Starting model",
+    "fi.optional": "optional",
+    "fi.previous": "Use last result",
+    "fi.open_seed": "Load file",
+    "fi.seed_hint": "Fixed .dat, best_params.txt or JSON",
+    "fi.seed_need": "Select the original model with free parameters and load a starting model.",
+    "fi.centers": "Lens center limits",
+    "fi.center_note": "Radius in mas from the observation origin, at ({0}, {1}) arcsec in the model. Leave blank for no extra limit.",
+    "fi.no_limit": "No limit",
+    "fi.image_grid": "Image grid level",
+    "fi.clear": "Clear",
+    "fi.axis_x": "Parameter X",
+    "fi.axis_y": "Parameter Y",
+    "fi.one_axis": "1D only",
+    "fi.q_limit": "Maximum q",
+    "fi.q_hint": "q is the largest position or absolute magnification error across images, in σ.",
+    "fi.profile_plot": "Feasible region",
+    "fi.verified": "Feasible model found",
+    "fi.not_found": "No feasible model found",
+    "fi.unstable": "Unstable solution",
+    "fi.witness": "Model .dat",
+    "fi.report": "Report",
+    "fi.plan_file": "Plan",
+    "fi.params": "Parameters",
+    "fi.archive": "Solutions",
+    "fi.closest": "No model passed every check. Closest candidate: {0}.",
+    "fi.failed_check": "This model fails the image check: {0}.",
+    "fi.check_missing_images": "only {0} of {1} images form",
+    "fi.check_extra_images": "{2} extra image(s)",
+    "fi.check_unstable": "the checks disagree about the images",
+    "fi.check_unverified": "the image check did not finish",
+    "fi.check_invalid_loss": "the Loss rejects it",
+    "fi.check_physical_invalid": "outside the parameter limits",
+    "fi.ill": "Ill-conditioned solution: valid, but the source lies only {0} µas outside a caustic. A tiny change of the model adds two images.",
     "fi.mcmc_sub": "emcee only",
     "fi.mcmcgpu_sub": "emcee · batched CUDA",
     "fi.select": "Select .dat files",
@@ -111,6 +183,10 @@ const I18N = {
     "fi.hint_de": "Differential Evolution.",
     "fi.hint_cmaes": "BIPOP restart CMA-ES.",
     "fi.hint_jso": "jSO — adaptive Differential Evolution.",
+    "fi.opt_hybrid": "Hybrid",
+    "fi.opt_substructure": "Substructure",
+    "fi.hint_hybrid": "CMA-ES with differentiable point-source refinement and a full image check.",
+    "fi.hint_substructure": "Scan perturber positions, then fit all free parameters together.",
     "fi.save": "Save",
     "fi.state_interrupted": "interrupted",
     "fi.state_error": "error",
@@ -230,7 +306,74 @@ const I18N = {
     "nav.clave": "Clave",
     "nav.lang_title": "切换语言 (English / 中文)",
     "nav.theme_title": "切换深色 / 浅色主题",
-    "fi.backend": "后端",
+    "fi.backend": "运行设置",
+    "fi.auto": "Auto",
+    "fi.manual": "Manual",
+    "fi.task": "自动任务",
+    "fi.hint_fit": "寻找最低 Loss，自动识别并扫描位置可变的子晕。",
+    "fi.hint_refine": "从已有解出发，在原参数范围内精修。",
+    "fi.hint_shape": "看全参数角图，或扫描一维区间和二维可行域。",
+    "fi.shape_view": "SHAPE 方式",
+    "fi.shape_corner": "全参数角图 · Corner",
+    "fi.shape_profile": "指定一维或二维扫描",
+    "fi.shape_trials": "联合采样预算",
+    "fi.shape_open": "打开已存 SHAPE",
+    "fi.shape_saved": "读取 .npz 或 .json，无需重新拟合。",
+    "fi.corner_open": "打开交互角图 ↗",
+    "fi.corner_file": "离线角图 HTML",
+    "fi.shape_file": "高维模型 .npz",
+    "fi.shape_count": "{0} 组联合解",
+    "fi.pairs": "参数对",
+    "fi.hint_feasibility": "找到第一个满足 q 上限的解就停止。",
+    "fi.hint_verify": "复核固定模型的像位置和放大率。",
+    "fi.auto_plan": "运行预览",
+    "fi.auto_select": "选择模型文件后，这里会显示自动选定的方法和搜索参数。",
+    "fi.auto_loading": "正在读取模型…",
+    "fi.auto_why": "GLADE 自动选择设备、算法和搜索规模，保留模型范围和像筛选阈值。",
+    "fi.dims": "{0} 个自由参数",
+    "fi.population": "初始种群",
+    "fi.budget": "全局评估上限",
+    "fi.grid": "子晕位置网格",
+    "fi.batch": "单批上限",
+    "fi.starts": "对齐起点",
+    "fi.steps": "初始网格",
+    "fi.depth": "精修步数",
+    "fi.discovery": "候选数",
+    "fi.iter_limit": "代数上限",
+    "fi.seed": "起始模型",
+    "fi.optional": "可选",
+    "fi.previous": "使用上次结果",
+    "fi.open_seed": "导入文件",
+    "fi.seed_hint": "支持固定模型 .dat、best_params.txt 或 JSON",
+    "fi.seed_need": "请选择带自由参数范围的原始模型，再导入一个已有解。",
+    "fi.centers": "主透镜中心偏移上限",
+    "fi.center_note": "填写各分量到观测原点的最大距离，单位 mas。原点在模型中为 ({0}, {1}) 角秒。留空沿用原模型。",
+    "fi.no_limit": "不额外限制",
+    "fi.image_grid": "求像网格层级",
+    "fi.clear": "清除",
+    "fi.axis_x": "参数 X",
+    "fi.axis_y": "参数 Y",
+    "fi.one_axis": "只扫一维",
+    "fi.q_limit": "q 上限",
+    "fi.q_hint": "q 取各个像的位置偏差和绝对放大率偏差中最大的一个，以 σ 为单位。",
+    "fi.profile_plot": "可行域",
+    "fi.verified": "找到可行解",
+    "fi.not_found": "本轮未找到可行解",
+    "fi.unstable": "解不稳定",
+    "fi.witness": "模型 .dat",
+    "fi.report": "结果报告",
+    "fi.plan_file": "运行方案",
+    "fi.params": "最佳参数",
+    "fi.archive": "候选解",
+    "fi.closest": "没有模型通过全部检查。最接近的候选：{0}。",
+    "fi.failed_check": "这个模型没有通过求像检查：{0}。",
+    "fi.check_missing_images": "只形成 {0} 个像，应有 {1} 个",
+    "fi.check_extra_images": "多出 {2} 个像",
+    "fi.check_unstable": "几次检查得到的像不一致",
+    "fi.check_unverified": "求像检查没有完成",
+    "fi.check_invalid_loss": "被 Loss 判为无效",
+    "fi.check_physical_invalid": "超出参数限制",
+    "fi.ill": "病态解：解有效，但源离焦散线只有 {0} 微角秒，模型稍有变化就会多出一对像。",
     "fi.mcmc_sub": "仅 emcee",
     "fi.mcmcgpu_sub": "emcee · 批量 CUDA",
     "fi.select": "选择 .dat 文件",
@@ -280,6 +423,10 @@ const I18N = {
     "fi.hint_de": "差分进化。",
     "fi.hint_cmaes": "BIPOP 重启 CMA-ES。",
     "fi.hint_jso": "jSO — 自适应差分进化。",
+    "fi.opt_hybrid": "混合搜索",
+    "fi.opt_substructure": "子结构搜索",
+    "fi.hint_hybrid": "CMA-ES 搜索，自动微分精修点源模型，全场复核。",
+    "fi.hint_substructure": "先扫描扰动体位置，再联合拟合全部自由参数。",
     "fi.save": "保存",
     "fi.state_interrupted": "已中断",
     "fi.state_error": "错误",
@@ -512,13 +659,14 @@ const Clave = {
 };
 
 // ===================== FindImage =====================
-// pipeline = {backend:'cpu'|'gpu', purpose:'calcimage'|'optimize'|'mcmc',
-//             optimizer:'amoeba'|'de'|'cmaes'|'jso'}
+// The two modes have separate selections. Only the active one is submitted.
 const PIPELINE_KEY = "glade_pipeline";
-const PIPELINE_DEFAULT = { backend: "cpu", purpose: "optimize", optimizer: "de" };
+const AUTO_TASKS = ["fit", "refine", "shape", "feasibility", "verify"];
+const PIPELINE_DEFAULT = { mode: "auto", task: "fit", backend: "cpu", purpose: "optimize", optimizer: "de" };
 // optimizer options per backend (amoeba is glafic-native, invalid on GPU)
 function optimizersFor(backend) {
-  return backend === "gpu" ? ["de", "cmaes", "jso"] : ["amoeba", "de", "cmaes", "jso"];
+  const methods = ["de", "cmaes", "jso", "hybrid", "substructure"];
+  return backend === "gpu" ? methods : ["amoeba", ...methods];
 }
 function loadPipeline() {
   // 1) modern key
@@ -540,6 +688,10 @@ function loadPipeline() {
     p = MAP[old] || { ...PIPELINE_DEFAULT };
   }
   // normalise
+  // Upgrade the old CPU/GPU preference into the Manual tab. First launch
+  // after upgrade starts at Auto FIT, subsequent visits remember the choice.
+  p.mode = raw?.mode === "manual" ? "manual" : "auto";
+  p.task = AUTO_TASKS.includes(raw?.task) ? raw.task : "fit";
   if (p.backend !== "cpu" && p.backend !== "gpu") p.backend = "cpu";
   if (!["calcimage", "optimize", "mcmc"].includes(p.purpose)) p.purpose = "optimize";
   if (!optimizersFor(p.backend).includes(p.optimizer)) p.optimizer = "de";
@@ -549,6 +701,10 @@ function loadPipeline() {
 const FindImage = {
   pipeline: PIPELINE_DEFAULT, files: [], selected: new Set(),
   es: null, _termInfo: null, settingsOpen: false, _autosaveBusy: false,
+  plan: null, planError: "", _previewSeq: 0, _selection: "",
+  axes: [], qMax: 3, initial: null, initialName: "", previous: null,
+  shapeCorner: true, jointSamples: "",
+  centers: null, radii: {}, centerOpen: false,
   init() {
     this.pipeline = loadPipeline();
     this.savePipeline();          // persist any migrated / normalised value
@@ -566,10 +722,18 @@ const FindImage = {
   renderPipeline() {
     const p = this.pipeline;
     const box = $("#fi-pipeline"); if (!box) return;
+    if (p.mode === "auto") {
+      const plan = this.plan;
+      box.innerHTML = `<div class="pl-node pl-backend"><div class="pl-main">Auto</div></div>` +
+        `<div class="pl-bar">↓</div><div class="pl-main">${p.task.toUpperCase()}</div>` +
+        (plan ? `<div class="pl-detail"><strong>${this.deviceText(plan)}</strong>` +
+          `<div>${this.methodText(plan)}</div><div class="pl-sub">${fmt(t("fi.dims"), plan.dimensions)}</div></div>` : "");
+      return;
+    }
     const engine = p.backend === "gpu" ? t("fi.engine_rhon") : t("fi.engine_glafic");
     const backendName = p.backend === "gpu" ? t("fi.backend_gpu") : t("fi.backend_cpu");
     const purposeName = { calcimage: "fi.purpose_calcimage", optimize: "fi.purpose_optimize", mcmc: "fi.purpose_mcmc" }[p.purpose];
-    const optName = { amoeba: "fi.opt_amoeba", de: "fi.opt_de", cmaes: "fi.opt_cmaes", jso: "fi.opt_jso" }[p.optimizer];
+    const optName = "fi.opt_" + p.optimizer;
     let html =
       `<div class="pl-node pl-backend"><div class="pl-main">${backendName}</div>` +
       `<div class="pl-sub">${engine}</div></div>` +
@@ -579,11 +743,12 @@ const FindImage = {
       html += `<div class="pl-bar">|</div>` +
         `<div class="pl-node"><div class="pl-main">${t(optName)}</div></div>`;
     }
-    box.innerHTML = html;
+    box.innerHTML = `<div class="pl-mode">Manual</div>` + html;
   },
   // ---- settings panel (over the terminal) ----
   toggleSettings() {
     this.settingsOpen = !this.settingsOpen;
+    $("#fi-settings-btn").setAttribute("aria-expanded", String(this.settingsOpen));
     $("#fi-settings-btn").classList.toggle("active", this.settingsOpen);
     $("#fi-terminal-wrap").classList.toggle("hidden", this.settingsOpen);
     $("#fi-settings-panel").classList.toggle("hidden", !this.settingsOpen);
@@ -591,16 +756,238 @@ const FindImage = {
   },
   _optCard(kind, value, current, labelKey, hintKey) {
     const active = current === value ? " active" : "";
-    return `<button class="setting-card${active}" data-kind="${kind}" data-value="${value}">` +
+    return `<button class="setting-card${active}" aria-pressed="${current === value}" data-kind="${kind}" data-value="${value}">` +
       `<span class="sc-label">${t(labelKey)}</span>` +
-      `<span class="sc-hint">${t(hintKey)}</span></button>`;
+      (hintKey ? `<span class="sc-hint">${t(hintKey)}</span>` : "") + "</button>";
   },
   renderSettings() {
     const p = this.pipeline;
     const panel = $("#fi-settings-panel");
     let html = `<div class="settings-head">${t("fi.settings_head")}</div>`;
     html += `<div class="settings-scroll">`;
-    // Row 1: backend
+    html += `<div class="setting-cards mode-switch">` +
+      this._optCard("mode", "auto", p.mode, "fi.auto") +
+      this._optCard("mode", "manual", p.mode, "fi.manual") + "</div>";
+    if (p.mode === "auto") {
+      html += this.autoPanel();
+    } else {
+      html += this.manualPanel(p);
+    }
+    html += `</div><div class="settings-foot">` +
+      `<button id="fi-settings-save" class="run-btn">${t("fi.save")}</button></div>`;
+    panel.innerHTML = html;
+    $$(".setting-card", panel).forEach((c) => c.onclick = () => this._pick(c.dataset.kind, c.dataset.value));
+    if (p.mode === "auto") this.wireAuto();
+    $("#fi-settings-save").onclick = () => this.toggleSettings();
+  },
+  payload() {
+    const p = this.pipeline, files = [...this.selected];
+    if (p.mode === "manual") return { backend: p.backend, purpose: p.purpose, optimizer: p.optimizer, files };
+    const body = { backend: "auto", task: p.task, files };
+    if (p.task !== "verify" && this.initial != null) body.initial = this.initial;
+    if (p.task !== "verify" && this.centers) {
+      body.circles = this.centers.names.filter(n => this.radii[n] !== undefined && this.radii[n] !== "")
+        .map(n => [n + ".x", n + ".y", ...this.centers.origin, Number(this.radii[n]) / 1000]);
+    }
+    if (p.task === "shape") {
+      if (this.shapeCorner) {
+        body.corner = true;
+        if (this.jointSamples !== "") body.joint_samples = Number(this.jointSamples);
+      } else body.axes = this.axes;
+    }
+    if (["shape", "feasibility"].includes(p.task)) body.q_max = this.qMax;
+    return body;
+  },
+  deviceText(plan) {
+    if (!plan.gpu_zoom) return esc(plan.backend.toUpperCase());
+    if (plan.backend === "gpu") return LANG === "zh" ? "GPU 批量和局部求像" : "GPU batches & zoom";
+    return LANG === "zh" ? "CPU + GPU 局部求像" : "CPU + GPU zoom";
+  },
+  methodText(plan) {
+    const labels = { HYBRID: t("fi.opt_hybrid"), SUBSTRUCTURE: t("fi.opt_substructure"),
+      SHAPE: plan.task.toUpperCase(), CALCIMAGE: "VERIFY", FINE_TUNING: "fine_tuning" };
+    return esc(plan.task === "refine" ? "TRF / SLSQP" : labels[plan.algorithm] || plan.algorithm);
+  },
+  planText() {
+    if (!this.selected.size) return t("fi.auto_select");
+    if (this.planError) return `<span class="plan-error">${esc(this.planError)}</span>`;
+    const plan = this.plan;
+    if (!plan) return t("fi.auto_loading");
+    const o = plan.options, a = plan.settings, items = [];
+    const add = (key, value) => {
+      if (value != null && value !== 0)
+        items.push(`<span>${t("fi." + key)} <b>${esc(value)}</b></span>`);
+    };
+    add("population", a.CMAES_POPSIZE || (a.DE_POPSIZE && Math.max(5, a.DE_POPSIZE * plan.dimensions)));
+    add("budget", o.budget ?? o.global_budget);
+    add("iter_limit", a.DE_MAXITER);
+    if (o.grid_size) add("grid", `${o.grid_size} × ${o.grid_size}`);
+    if (plan.task === "shape" && !plan.profiles.length) {
+      add("shape_trials", o.joint_samples);
+      add("pairs", plan.dimensions * (plan.dimensions-1) / 2);
+    }
+    if (plan.task === "shape" && plan.profiles.length) add("steps", plan.profiles[0]?.length === 2 ?
+      `${o.steps + 1} × ${o.steps + 1}` : o.steps + 1);
+    add("batch", a.chunk_size);
+    add("starts", o.alignment_starts);
+    add("depth", o.deep_steps);
+    add("discovery", o.discovery);
+    if (plan.grid?.maxlev) add("image_grid", plan.grid.maxlev);
+    for (const c of plan.circles || []) {
+      items.push(`<span>${esc(c.x.slice(0,-2))} ≤ <b>${Number((c.radius*1000).toPrecision(8))} mas</b></span>`);
+    }
+    const title = [this.deviceText(plan), this.methodText(plan), fmt(t("fi.dims"), plan.dimensions)];
+    return `<strong>${title.join(" · ")}</strong>` +
+      (items.length ? `<div class="plan-values">${items.join("")}</div>` : "");
+  },
+  updatePreview() {
+    const isAuto = this.pipeline.mode === "auto";
+    const needSeed = isAuto && this.pipeline.task === "refine" && this.initial == null;
+    $("#fi-run").disabled = !this.selected.size || needSeed || (isAuto && !this.plan);
+    const strip = $("#fi-plan-strip");
+    strip.classList.toggle("hidden", !isAuto || !this.selected.size);
+    const planText = this.planText();
+    strip.innerHTML = needSeed ? t("fi.seed_need") : planText;
+    const summary = $("#fi-plan-summary");
+    if (summary) summary.innerHTML = planText;
+    this.renderPipeline();
+  },
+  preview() {
+    const seq = ++this._previewSeq;
+    clearTimeout(this._previewTimer);
+    this.plan = null;
+    this.planError = "";
+    this.updatePreview();
+    if (this.pipeline.mode !== "auto" || !this.selected.size) return;
+    this._previewTimer = setTimeout(async () => {
+      try {
+        const res = await apiJSON("/api/run/check", this.payload());
+        if (seq !== this._previewSeq) return;
+        if (!res.ok) this.planError = (res.errors || []).join(" · ") || t("fi.cfg_errors");
+        else {
+          this.plan = res.auto_plan;
+          this.centers = res.centers;
+        }
+      } catch (err) {
+        if (seq !== this._previewSeq) return;
+        this.planError = err.message;
+      }
+      this.updatePreview();
+      this.renderAxes();
+      this.renderCenters();
+    }, 180);
+  },
+  autoPanel() {
+    const task = this.pipeline.task;
+    let html = `<div class="setting-section"><div class="setting-label">${t("fi.task")}</div>` +
+      `<div class="setting-cards auto-tasks">` +
+      AUTO_TASKS.map(k => this._optCard("task", k, task, "fi.auto_" + k, "fi.hint_" + k)).join("") +
+      `</div></div>`;
+    if (task === "shape" || task === "feasibility") {
+      if (task === "shape") {
+        html += `<form class="auto-controls auto-seed" action="/api/shape/view" method="post" enctype="multipart/form-data" target="_blank" rel="noopener">` +
+          `<input type="file" class="hidden" id="fi-shape-read" name="shape" accept=".npz,.json">` +
+          `<button type="button" class="mini-btn" id="fi-shape-open">${t("fi.shape_open")}</button>` +
+          `<span class="sc-hint">${t("fi.shape_saved")}</span></form>`;
+      }
+      html += `<div class="auto-controls"><div class="auto-fields">` +
+        (task === "shape" ? `<label>${t("fi.shape_view")}<select id="fi-shape-mode">` +
+          `<option value="corner" ${this.shapeCorner ? "selected" : ""}>${t("fi.shape_corner")}</option>` +
+          `<option value="profile" ${this.shapeCorner ? "" : "selected"}>${t("fi.shape_profile")}</option></select></label>` : "") +
+        (task === "shape" && this.shapeCorner ? `<label>${t("fi.shape_trials")}<input id="fi-joint-samples" type="number" min="0" step="1" placeholder="Auto" value="${esc(this.jointSamples)}"></label>` : "") +
+        (task === "shape" && !this.shapeCorner ? `<label>${t("fi.axis_x")}<select id="fi-axis-x"></select></label>` +
+        `<label>${t("fi.axis_y")}<select id="fi-axis-y"></select></label>` : "") +
+        `<label>${t("fi.q_limit")}<input id="fi-q-max" type="number" min="0" step="any" value="${esc(this.qMax)}"></label>` +
+        `</div><div class="sc-hint">${t("fi.q_hint")}</div></div>`;
+    }
+    if (task !== "verify") {
+      html += `<div class="auto-controls"><div class="auto-seed"><strong>${t("fi.seed")}` +
+        (task === "refine" ? "" : ` · ${t("fi.optional")}`) + `</strong>` +
+        `<input id="fi-seed-file" class="hidden" type="file" accept=".dat,.json,.txt"><button id="fi-load-seed" class="mini-btn">${t("fi.open_seed")}</button>` +
+        (this.previous ? `<button id="fi-use-seed" class="mini-btn">${t("fi.previous")}</button>` : "") +
+        `<span class="sc-hint">${esc(this.initialName || t("fi.seed_hint"))}</span>` +
+        (this.initial != null ? `<button id="fi-clear-seed" class="mini-btn">${t("fi.clear")}</button>` : "") +
+        "</div>" + (task === "refine" && this.initial == null ?
+          `<div class="sc-hint">${t("fi.seed_need")}</div>` : "") + "</div>";
+    }
+    return html + `<div id="fi-centers"></div><div class="auto-preview"><div class="setting-label">${t("fi.auto_plan")}</div>` +
+      `<div id="fi-plan-summary" aria-live="polite">${this.planText()}</div>` +
+      `<div class="sc-hint">${t("fi.auto_why")}</div></div>`;
+  },
+  renderAxes() {
+    const x = $("#fi-axis-x"), y = $("#fi-axis-y");
+    if (!x || !y) return;
+    const labels = this.plan?.labels || [];
+    const option = a => `<option value="${esc(a)}">${esc(a)}</option>`;
+    const chosen = this.axes[0] || this.plan?.profiles?.[0]?.[0];
+    x.innerHTML = labels.map(option).join("");
+    x.value = chosen || "";
+    y.innerHTML = `<option value="">${t("fi.one_axis")}</option>` +
+      labels.filter(a => a !== chosen).map(option).join("");
+    y.value = this.axes[1] || "";
+    x.disabled = !labels.length;
+    y.disabled = labels.length < 2;
+    x.onchange = y.onchange = () => {
+      this.axes = y.value && y.value !== x.value ? [x.value, y.value] : [x.value];
+      this.preview();
+    };
+  },
+  wireAuto() {
+    this.renderAxes();
+    this.renderCenters();
+    const mode = $("#fi-shape-mode"), count = $("#fi-joint-samples"), read = $("#fi-shape-read");
+    if (mode) mode.onchange = () => {
+      this.shapeCorner = mode.value === "corner";
+      this.preview();
+      this.renderSettings();
+    };
+    if (count) count.oninput = () => { this.jointSamples = count.value; this.preview(); };
+    if (read) {
+      $("#fi-shape-open").onclick = () => read.click();
+      read.onchange = () => { if (read.files.length) read.form.requestSubmit(); };
+    }
+    const q = $("#fi-q-max");
+    if (q) q.oninput = () => { this.qMax = q.value; this.preview(); };
+    const input = $("#fi-seed-file");
+    if (!input) return;
+    const setSeed = (data, name) => {
+      this.initial = data;
+      this.initialName = name;
+      this.preview();
+      this.renderSettings();
+    };
+    $("#fi-load-seed").onclick = () => input.click();
+    input.onchange = async () => {
+      const file = input.files[0];
+      if (file) setSeed(await file.text(), file.name);
+    };
+    if ($("#fi-use-seed")) $("#fi-use-seed").onclick = () => setSeed(this.previous.fitted, this.previous.jobId);
+    if ($("#fi-clear-seed")) $("#fi-clear-seed").onclick = () => setSeed(null, "");
+  },
+  renderCenters() {
+    const area = $("#fi-centers"), fields = this.centers;
+    if (!area) return;
+    if (!fields?.names?.length || this.pipeline.task === "verify") {
+      area.replaceChildren();
+      return;
+    }
+    // A preview can finish during a keystroke. Keep the focused field intact.
+    if (area.contains(document.activeElement)) return;
+    const inputs = fields.names.map(n => `<label>${esc(n)} (mas)` +
+      `<input type="number" min="0" step="any" data-center="${esc(n)}" placeholder="${t("fi.no_limit")}" ` +
+      `value="${esc(this.radii[n] ?? "")}"></label>`).join("");
+    area.innerHTML = `<details class="auto-controls" ${this.centerOpen ? "open" : ""}>` +
+      `<summary>${t("fi.centers")} · ${t("fi.optional")}</summary>` +
+      `<p class="sc-hint">${fmt(t("fi.center_note"), ...fields.origin.map(esc))}</p>` +
+      `<div class="auto-fields">${inputs}</div></details>`;
+    $("details", area).ontoggle = e => { this.centerOpen = e.target.open; };
+    $$("input", area).forEach(field => field.oninput = () => {
+      this.radii[field.dataset.center] = field.value;
+      this.preview();
+    });
+  },
+  manualPanel(p) {
+    let html = "";
     html += `<div class="setting-section"><div class="setting-label">${t("fi.sec_backend")}</div>` +
       `<div class="setting-cards">` +
       this._optCard("backend", "cpu", p.backend, "fi.backend_cpu", "fi.hint_cpu") +
@@ -615,24 +1002,19 @@ const FindImage = {
       `</div></div>`;
     // Row 3: optimizer (only for purpose = optimize)
     if (p.purpose === "optimize") {
-      const HINTS = { amoeba: "fi.hint_amoeba", de: "fi.hint_de", cmaes: "fi.hint_cmaes", jso: "fi.hint_jso" };
-      const LABELS = { amoeba: "fi.opt_amoeba", de: "fi.opt_de", cmaes: "fi.opt_cmaes", jso: "fi.opt_jso" };
       html += `<div class="setting-section"><div class="setting-label">${t("fi.sec_optimizer")}</div>` +
         `<div class="setting-cards">` +
-        optimizersFor(p.backend).map((o) => this._optCard("optimizer", o, p.optimizer, LABELS[o], HINTS[o])).join("") +
+        optimizersFor(p.backend).map((o) => this._optCard("optimizer", o, p.optimizer, "fi.opt_" + o, "fi.hint_" + o)).join("") +
         `</div></div>`;
     }
-    html += `</div>`; // settings-scroll
-    html += `<div class="settings-foot">` +
-      `<button id="fi-settings-save" class="run-btn">${t("fi.save")}</button></div>`;
-    panel.innerHTML = html;
-    // wire cards
-    $$(".setting-card", panel).forEach((c) => c.onclick = () => this._pick(c.dataset.kind, c.dataset.value));
-    $("#fi-settings-save").onclick = () => this.toggleSettings();
+    return html;
   },
   _pick(kind, value) {
     const p = this.pipeline;
-    if (kind === "backend") {
+    if (kind === "mode" || kind === "task") {
+      p[kind] = value;
+      this.preview();
+    } else if (kind === "backend") {
       p.backend = value;
       // amoeba is invalid on GPU -> fall back to DE
       if (!optimizersFor(p.backend).includes(p.optimizer)) p.optimizer = "de";
@@ -699,24 +1081,33 @@ const FindImage = {
     const n = this.selected.size;
     $("#fi-summary").textContent = n ? fmt(t("fi.n_selected"), n, [...this.selected].join(", "))
                                      : t("fi.none_selected");
-    $("#fi-run").disabled = n === 0;
+    const selection = JSON.stringify([...this.selected]);
+    if (selection !== this._selection) {
+      this._selection = selection;
+      this.axes = [];
+      this.centers = null;
+      this.radii = {};
+      this.centerOpen = false;
+      this.initial = null;
+      this.initialName = "";
+    }
+    this.preview();
+    if (this.settingsOpen) this.renderSettings();
   },
   async run() {
-    const files = [...this.selected];
-    const p = this.pipeline;
-    const payload = { backend: p.backend, purpose: p.purpose, optimizer: p.optimizer, files };
+    const payload = this.payload();
     let res;
     try { res = await apiJSON("/api/run", payload); }
-    catch (e) { return modal({ title: t("fi.run_failed"), bodyHTML: `<div class="errlist">${e.message}</div>`,
+    catch (e) { return modal({ title: t("fi.run_failed"), bodyHTML: `<div class="errlist">${esc(e.message)}</div>`,
       actions: [{ label: t("common.ok"), value: 1, cls: "primary" }] }); }
 
     if (res.errors && res.errors.length) {
       return modal({ title: t("fi.cfg_errors"), actions: [{ label: t("common.ok"), value: 1, cls: "primary" }],
-        bodyHTML: `<div class="errlist">${res.errors.map((e) => "✗ " + e).join("<br>")}</div>` });
+        bodyHTML: `<div class="errlist">${res.errors.map((e) => "✗ " + esc(e)).join("<br>")}</div>` });
     }
     if (res.needs_confirm) {
       const rows = Object.entries(res.defaulted)
-        .map(([k, v]) => `${k} = ${JSON.stringify(v)}`).join("<br>");
+        .map(([k, v]) => `${esc(k)} = ${esc(JSON.stringify(v))}`).join("<br>");
       const ok = await confirm2(t("fi.missing_basics"),
         `<p>${t("fi.defaults_intro")}</p>
          <div class="deflist">${rows}</div><p>${t("fi.defaults_q")}</p>`);
@@ -726,6 +1117,7 @@ const FindImage = {
     if (res.job_id) this.startStream(res.job_id, res.terminal);
   },
   startStream(jobId, terminal) {
+    if (this.settingsOpen) this.toggleSettings();
     const term = $("#terminal"); term.textContent = "";
     $("#result-area").classList.add("hidden");
     this._termInfo = { jobId, terminal };
@@ -746,6 +1138,15 @@ const FindImage = {
       if (st.state === "done") {
         let txt = t("fi.state_done");
         if (st.loss != null && isFinite(st.loss)) txt += ` · ${t("fi.loss")} ${Number(st.loss).toFixed(2)}`;
+        if (st.shape) txt += " · " + t("fi." + st.shape.status);
+        if (st.shape?.samples) txt += " · " + fmt(t("fi.shape_count"), st.shape.samples);
+        const q = st.shape?.q ?? st.research?.q;
+        if (q != null) txt += " · q " + Number(q).toFixed(3);
+        if (st.research?.valid === false) txt += " · " + this._checkText(st.research);
+        if (st.fitted && Object.keys(st.fitted).length) {
+          this.previous = { jobId, fitted: st.fitted };
+          if (this.settingsOpen) this.renderSettings();
+        }
         if (st.iterations) txt += " · " + fmt(t("fi.iters"), st.iterations);
         if (st.mcmc) txt += " · " + fmt(t("fi.mcmc_accept"),
           Number(st.mcmc.acceptance).toFixed(2), st.mcmc.n_samples);
@@ -771,6 +1172,11 @@ const FindImage = {
   },
   _lossTxt(v) {
     return (v != null && isFinite(v)) ? `${t("fi.loss")} ${Number(v).toFixed(2)}` : null;
+  },
+  // why a model is not valid, from the counts of the full image check
+  _checkText(r) {
+    return fmt(t("fi.check_" + r.status), r.visible_images, r.expected_images,
+               (r.extra_images || []).length);
   },
   // one line of "last autosave · iteration N · loss X · <time>"
   _autosaveTxt(a) {
@@ -871,6 +1277,54 @@ const FindImage = {
   showResults(jobId, st) {
     const area = $("#result-area"); area.innerHTML = "";
     const figs = [];
+    const check = st.state === "done" ? st.research : null;
+    if (check && (check.valid === false || check.ill_conditioned)) {
+      const box = document.createElement("div");
+      box.className = "result-notice" + (check.valid ? "" : " bad");
+      box.textContent = check.valid
+        ? fmt(t("fi.ill"), (check.caustic_arcsec * 1e6).toPrecision(3))
+        : fmt(t(st.auto_plan?.task === "verify" ? "fi.failed_check" : "fi.closest"),
+              this._checkText(check));
+      area.appendChild(box);
+    }
+    if (st.shape?.plot) figs.push([t("fi.profile_plot"), st.shape.plot]);
+    if (st.auto_plan) {
+      const links = document.createElement("div"); links.className = "result-links";
+      const add = (label, file, open = false) => {
+        const a = document.createElement("a");
+        a.href = `/api/run/${jobId}/result/${file}`;
+        a.textContent = t(label);
+        if (open) { a.target = "_blank"; a.rel = "noopener"; a.className = "corner-link"; }
+        else a.download = file;
+        links.appendChild(a);
+      };
+      add("fi.plan_file", "auto_plan.json");
+      if (st.fitted && Object.keys(st.fitted).length) add("fi.params", "best_params.txt");
+      if (st.shape) {
+        if (st.shape.corner) {
+          add("fi.corner_open", st.shape.corner, true);
+          add("fi.corner_file", st.shape.corner);
+        }
+        add(st.shape.report?.endsWith(".npz") ? "fi.shape_file" : "fi.report", st.shape.report);
+        if (st.shape.witness) add("fi.witness", st.shape.witness);
+      } else if (st.auto_plan.task === "verify") {
+        add("fi.report", "verification.json");
+      } else if (st.research && st.state === "done") {
+        if (st.research.valid) add("fi.witness", "model_000.dat");
+        add("fi.archive", "archive.json");
+      }
+      area.appendChild(links);
+      if (st.shape?.intervals) {
+        for (const [label, ranges] of Object.entries(st.shape.intervals)) {
+          for (const r of ranges) {
+            const row = document.createElement("div");
+            row.className = "result-range";
+            row.textContent = `${label}  [${Number(r.lower).toPrecision(6)}, ${Number(r.upper).toPrecision(6)}]  ·  ${r.parity}`;
+            area.appendChild(row);
+          }
+        }
+      }
+    }
     if (st.triptych) figs.push([t("fi.fig_result"), st.triptych]);
     if (st.mcmc && st.mcmc.corner) figs.push([t("fi.fig_corner"), st.mcmc.corner]);
     if (st.mcmc && st.mcmc.trace) figs.push([t("fi.fig_trace"), st.mcmc.trace]);
@@ -884,7 +1338,7 @@ const FindImage = {
           !st.fine_tuning.stages.some((s) => s.dir === fa.dir))
         figs.push([`${fa.dir} · ${fmt(t("fi.provisional"), fa.iteration)}`, `${fa.dir}/result.png`]);
     }
-    if (!figs.length) { area.classList.add("hidden"); return; }
+    if (!figs.length && !area.childElementCount) { area.classList.add("hidden"); return; }
     // provisional deliverables: written by an autosave while the run continues
     const a = st.autosave, mstep = st.mcmc ? st.mcmc.provisional_step : null;
     if ((a && !a.complete) || mstep != null) {

@@ -33,6 +33,9 @@ class EngineBackend:
         self.unique_prefix = unique_prefix
 
     def compute_images(self, scene: Scene):
+        from ..plugins import model_backend
+        if any(model_backend(c.glafic_type) for c in scene.components):
+            raise ValueError("a Python lens must be evaluated by its registered backend")
         m = self._m
         prefix = f"temp_glade_{os.getpid()}" if self.unique_prefix else "out"
         m.init(scene.omega, scene.lam, scene.weos, scene.hubble, prefix,
@@ -85,10 +88,14 @@ _ENGINES = {
 }
 
 
-def make_backend(name: str) -> EngineBackend:
+def make_backend(name: str) -> Backend:
     """Construct an :class:`EngineBackend` for ``'cpu' | 'glafic' | 'gpu'``."""
     key = name.lower()
     if key not in _ENGINES:
+        from ..plugins import plugin
+        factory = plugin("backend", key)
+        if factory is not None:
+            return factory()
         raise ValueError(f"unknown backend '{name}'; expected one of "
                          f"{sorted(_ENGINES)}")
     module = _ENGINES[key]()

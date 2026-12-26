@@ -56,4 +56,4 @@ from .api import (
     clear_gals,
 )
 
-__version__ = "0.8.3"
+__version__ = "0.9.0"

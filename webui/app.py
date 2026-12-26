@@ -2,7 +2,7 @@
 """GLADE V0.4 WebUI (rewrite).
 
 Two pages served by one Flask app:
-  * FindImage (default): pick CPU/GPU/Glafic + .dat files -> spawn a real terminal
+  * FindImage (default): Auto FIT or manual pipeline + .dat files -> spawn a real terminal
     that runs core.optimize, streamed back to the browser over SSE.
   * Editor: VSCode-like Explorer + Template + Monaco editor over InputFiles/.
 
@@ -34,9 +34,12 @@ from clave import bp as clave_bp  # noqa: E402
 app = Flask(__name__, static_folder=os.path.join(_THIS, "static"), static_url_path="/static")
 app.register_blueprint(clave_bp)  # Clave lens calculator at /clave (V0.6)
 
-INPUT_DIR = os.path.join(_ROOT, "InputFiles")
+_WORKSPACE = os.path.abspath(os.environ.get(
+    "GLADE_WORKSPACE", _ROOT if os.path.exists(os.path.join(_ROOT, "bootstrap_linux.sh"))
+    else os.getcwd()))
+INPUT_DIR = os.path.join(_WORKSPACE, "InputFiles")
 store = FileStore(INPUT_DIR)
-jobs = JobManager(_ROOT)
+jobs = JobManager(_WORKSPACE)
 
 
 # --------------------------------------------------------------------------- #
@@ -50,6 +53,8 @@ def index():
 @app.route("/assets/icon/<path:name>")
 def icon(name):
     icon_dir = os.path.join(_ROOT, "source", "icon")
+    if not os.path.isdir(icon_dir):
+        icon_dir = os.path.join(app.static_folder, "icons")
     return send_from_directory(icon_dir, name)
 
 
@@ -610,11 +615,24 @@ _MIXED_MSG = ("mixed selection: choose EITHER glade .dat file(s) OR a glafic "
               ".input on the Glafic rail — not both.")
 
 
-def _display_defaults(cfg, engine: str, mode: str) -> dict:
+def _display_defaults(cfg, engine: str, mode: str, auto=None) -> dict:
     """The applied-defaults dict for the confirm dialog. Shows the value a GPU
     MCMC run will actually use when the worker auto-raises an unset
     MCMC_NWALKERS (see webui.runjob._tune_mcmc_for_gpu)."""
     out = {name: cfg.all_scalars().get(name) for name in cfg.applied_defaults}
+    if auto is not None:
+        # The optimizer has already taken ownership of these execution knobs.
+        # Ask about the scientific defaults and any active sampling settings.
+        # Plot switches, unused legacy coefficients and inactive samplers can
+        # otherwise drown out the few defaults worth checking.
+        used = set(cfg.cosmology) | set(cfg.grid) | set(cfg.redshifts) | set(cfg.obs) | set(cfg.source)
+        used.update(("Loss", "ignore_global_mag", "ignore_center_mag", "abs_mag",
+                     "center_image_ignore", "missing_img_penalty", "auto_check"))
+        if "Loss" not in cfg.algorithm:
+            used.update(name for name in cfg.algorithm if name.startswith(("LOSS_", "W_")))
+        if mode in ("mcmc", "de+mcmc"):
+            used.update(name for name in cfg.algorithm if name.startswith("MCMC_"))
+        out = {key: value for key, value in out.items() if key in used}
     if engine == "gpu" and mode in ("mcmc", "de+mcmc") and "MCMC_NWALKERS" in out:
         from core.format.validate import is_extend_mode
         from webui.runjob import gpu_mcmc_auto_walkers
@@ -626,7 +644,8 @@ def _display_defaults(cfg, engine: str, mode: str) -> dict:
 
 # V0.7 pipeline contract: purpose + optimizer selectors -> the runjob command
 # line. The optimizer strings map to core.optimize.runner's canonical names.
-_OPT_CLI = {"de": "DE", "cmaes": "BIPOP-CMA-ES", "jso": "jSO"}
+_OPT_CLI = {"de": "DE", "cmaes": "BIPOP-CMA-ES", "jso": "jSO",
+            "hybrid": "HYBRID", "substructure": "SUBSTRUCTURE"}
 
 
 def _plan_from_payload(data) -> tuple[dict, object]:
@@ -641,6 +660,12 @@ def _plan_from_payload(data) -> tuple[dict, object]:
     (run the native/mixed amoeba selection logic), ``optimizer`` (canonical name
     or None), ``purpose``, and ``rail`` (legacy only). ``err`` is a
     ``(body, status)`` tuple to return immediately, else None."""
+    if (data.get("backend") == "auto" or data.get("mode") == "auto"
+            or data.get("optimizer") == "auto" or "task" in data
+            or not any(key in data for key in ("purpose", "backend"))):
+        return {"engine": "auto", "glafic_rail": False, "optimizer": "AUTO",
+                "requested_backend": str(data.get("backend", "auto")).lower(),
+                "purpose": "auto"}, None
     if "purpose" in data:
         backend = str(data.get("backend", "cpu")).lower()
         purpose = str(data["purpose"]).lower()
@@ -663,7 +688,7 @@ def _plan_from_payload(data) -> tuple[dict, object]:
             if optimizer not in _OPT_CLI:
                 return {}, ({"ok": False, "errors": [
                     f"unknown optimizer {optimizer!r}; expected amoeba, de, "
-                    f"cmaes or jso"]}, 400)
+                    f"cmaes, jso, hybrid or substructure"]}, 400)
             return {"engine": backend, "glafic_rail": False,
                     "optimizer": _OPT_CLI[optimizer], "purpose": "optimize"}, None
         return {}, ({"ok": False, "errors": [
@@ -672,6 +697,8 @@ def _plan_from_payload(data) -> tuple[dict, object]:
 
     # ---- legacy contract: a single backend rail ----
     rail = str(data["backend"])
+    if rail not in ("cpu", "gpu", "glafic", *_MCMC_RAILS):
+        return {}, ({"ok": False, "errors": ["unknown backend"]}, 400)
     return {"engine": _rail_engine(rail), "glafic_rail": rail == "glafic",
             "optimizer": None, "purpose": "legacy", "rail": rail}, None
 
@@ -681,10 +708,22 @@ def _resolve_mode(plan: dict, cfg) -> str:
     purpose = plan["purpose"]
     if purpose in ("calcimage", "mcmc", "amoeba"):
         return purpose
-    if purpose == "optimize":
+    if purpose in ("optimize", "auto"):
         return ("de+mcmc" if bool(cfg.algorithm.get("MCMC_ENABLED", False))
                 else "findimage")
     return _resolve_engine_mode(plan["rail"], cfg)[1]   # legacy
+
+
+def _resolve_selection(plan, cfg, data, errors, *, preview):
+    """Check and launch share the same Auto selection and input validation."""
+    if errors or plan["purpose"] != "auto":
+        return None, None
+    from webui.auto import resolve_request
+    try:
+        return resolve_request(cfg, data, backend=plan["requested_backend"], preview=preview)
+    except (ValueError, TypeError, OverflowError) as exc:
+        errors.append(str(exc))
+        return None, None
 
 
 @app.route("/api/run/check", methods=["POST"])
@@ -719,13 +758,24 @@ def run_check():
     cfg, issues = load_config(files, backend=engine, with_defaults=True)
     errors = [i.message for i in issues if i.is_error]
     extend = is_extend_mode(cfg)
+    auto, _ = _resolve_selection(plan, cfg, data, errors, preview=True)
+    if auto:
+        engine = auto.backend
     mode = _resolve_mode(plan, cfg) if not errors else "?"
-    defaulted = _display_defaults(cfg, engine, mode) if not errors else {}
+    if auto and auto.task != "fit":
+        mode = auto.task
+    centers = None
+    if auto and auto.algorithm in ("HYBRID", "SUBSTRUCTURE", "SHAPE"):
+        from webui.auto import center_fields
+        centers = center_fields(cfg)
+    defaulted = _display_defaults(cfg, engine, mode, auto) if not errors else {}
     return jsonify({
         "ok": not errors,
         "mode": "extend" if extend else mode,
         "engine": engine,
-        "optimizer": plan["optimizer"],
+        "optimizer": auto.algorithm if auto else plan["optimizer"],
+        "auto_plan": auto.to_dict() if auto else None,
+        "centers": centers,
         "errors": errors,
         "warnings": [i.message for i in issues if not i.is_error],
         "defaulted": {k: _jsonable(v) for k, v in defaulted.items()},
@@ -762,20 +812,26 @@ def run_start():
     files = [os.path.join(INPUT_DIR, p) for p in rel_files]
     cfg, issues = load_config(files, backend=engine, with_defaults=True)
     errors = [i.message for i in issues if i.is_error]
+    auto, auto_request = _resolve_selection(plan, cfg, data, errors, preview=False)
     if errors:
         # 200 (like needs_confirm) so the front-end renders the error list;
         # a 4xx would surface only as a generic "BAD REQUEST" message.
         return jsonify({"ok": False, "errors": errors}), 200
     mode = _resolve_mode(plan, cfg)
-    if cfg.applied_defaults and not force:
+    defaulted = _display_defaults(cfg, auto.backend if auto else engine, mode, auto)
+    if defaulted and not force:
         return jsonify({"ok": False, "needs_confirm": True,
-                        "defaulted": {k: _jsonable(v) for k, v in
-                                      _display_defaults(cfg, engine, mode).items()}}), 200
+                        "defaulted": {k: _jsonable(v) for k, v in defaulted.items()},
+                        "auto_plan": auto.to_dict() if auto else None}), 200
 
-    job = jobs.start(engine, [os.path.join("InputFiles", p) for p in rel_files],
-                     mode=mode, force=True, optimizer=plan["optimizer"])
+    job = jobs.start(plan.get("requested_backend", engine),
+                     [os.path.join("InputFiles", p) for p in rel_files],
+                     mode=mode if not auto or auto.task == "fit" else "findimage",
+                     force=True, optimizer=plan["optimizer"], auto_request=auto_request)
     return jsonify({"ok": True, "job_id": job.id, "terminal": job.terminal,
-                    "mode": mode, "optimizer": plan["optimizer"]})
+                    "mode": auto.task if auto and auto.task != "fit" else mode,
+                    "auto_plan": auto.to_dict() if auto else None,
+                    "optimizer": auto.algorithm if auto else plan["optimizer"]})
 
 
 @app.route("/api/run/<job_id>/stream")
@@ -792,6 +848,23 @@ def run_stream(job_id):
 @app.route("/api/run/<job_id>/status")
 def run_status(job_id):
     return jsonify(jobs.status(job_id))
+
+
+@app.route("/api/shape/view", methods=["POST"])
+def view_shape():
+    """View a portable SHAPE file without starting a job or using a lens engine."""
+    from zipfile import BadZipFile
+    from core.optimize.shape_io import load_shape
+    from core.optimize.shape_corner import corner_html
+    upload = request.files.get("shape")
+    if upload is None:
+        return Response("Choose a GLADE shape.npz or shape.json.", 400, mimetype="text/plain")
+    try:
+        result = load_shape(upload.stream)
+        return Response(corner_html(result, domain="all"), mimetype="text/html",
+                        headers={"Cache-Control": "no-store"})
+    except (ValueError, KeyError, IndexError, TypeError, OSError, AttributeError, BadZipFile) as exc:
+        return Response(f"Cannot display this SHAPE file. {exc}", 400, mimetype="text/plain")
 
 
 @app.route("/api/run/<job_id>/resume", methods=["POST"])
@@ -847,6 +920,11 @@ def _jsonable(v):
         return str(v)
 
 
-if __name__ == "__main__":
+def main():
     port = int(os.environ.get("GLADE_PORT", "6017"))
-    app.run(host="0.0.0.0", port=port, threaded=True, debug=False)
+    app.run(host=os.environ.get("GLADE_HOST", "127.0.0.1"), port=port, threaded=True, debug=False)
+
+
+if __name__ == "__main__":
+    os.environ.setdefault("GLADE_HOST", "0.0.0.0")
+    main()

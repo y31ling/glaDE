@@ -431,6 +431,9 @@ def _check_component(comp: Component, backend: Optional[str],
                     source_file=comp.source_file, lineno=comp.lineno))
 
     # backend capability
+    if backend and comp.type not in schema.ALL_MODELS and not schema.supports(backend, comp.type):
+        issues.append(Issue(ERROR, "custom_backend_required",
+                            f"component '{comp.name}' requires its registered Python backend"))
     if backend == "gpu" and not spec.gpu:
         issues.append(Issue(
             ERROR, "gpu_unsupported",
@@ -504,7 +507,7 @@ def validate(cfg: GladeConfig, backend: Optional[str] = None) -> list[Issue]:
             ERROR, "bad_chunk_size",
             f"chunk_size = {ck!r}: expected a positive integer (candidates per "
             f"CUDA pass on the batched GPU path). Omit it for automatic."))
-    elif ck is not None and backend != "gpu":
+    elif ck is not None and backend not in ("gpu", "auto"):
         issues.append(Issue(
             WARNING, "chunk_size_unused",
             "chunk_size only affects the batched GPU path; this run is not on "
@@ -528,9 +531,9 @@ def validate(cfg: GladeConfig, backend: Optional[str] = None) -> list[Issue]:
         except ValueError:
             issues.append(Issue(
                 ERROR, "bad_optimizer",
-                f"OPTIMIZER = {opt!r}: expected 'DE', 'BIPOP-CMA-ES' or 'jSO'"))
+                f"OPTIMIZER = {opt!r}: expected 'auto', 'DE', 'BIPOP-CMA-ES', 'jSO', 'hybrid' or 'substructure'"))
         else:
-            if canon != "DE" and is_extend_mode(cfg):
+            if canon not in ("DE", "AUTO") and is_extend_mode(cfg):
                 issues.append(Issue(
                     ERROR, "bad_optimizer",
                     f"OPTIMIZER = {opt!r} is point-source only; "

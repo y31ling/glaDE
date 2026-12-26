@@ -1,3 +1,18 @@
+V0.9.0
+
+- 找像页默认使用 Auto FIT：勾选文件、点运行即可，设备、算法和参数由程序选择；原来的
+  手动设置都在 Manual 里。
+- 新增混合搜索和子结构搜索：参数很多的模型也能找到低得多的损失，结果会重新核对像的
+  个数。
+- 新增任务 REFINE（精修已有的解）、FEASIBILITY（找到第一个合格解）和 VERIFY（复核固定
+  模型）；SHAPE（参数的可行范围）仍在开发中。
+- 可以用 pip 安装，也可以用 Python 接入自己的优化器、求像引擎和透镜模型。
+- 新增 WebUI 图文指南。
+- 注意：Python 的 glade.optimize(cfg) 在没有指定算法时改为执行 Auto FIT，不再是 DE，要
+  保持原样请写 OPTIMIZER = 'DE'；旧版结果图里的临界曲线和焦散线漏加了 center_offset，
+  该值不为 0 的旧图请重画。
+
+
 V0.8.3
 
 - 兼容 glafic：glade.glafic 就是 glafic 模块本身，旧脚本只需把 import glafic 换成

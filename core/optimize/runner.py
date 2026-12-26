@@ -1,6 +1,7 @@
 """High-level entry point: optimize a config on a chosen backend."""
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from typing import Optional, Union
 
@@ -35,24 +36,36 @@ class OptResult:
     # when the caller asked for none); ``checkpoint.resumed_iteration`` tells
     # where it picked up, ``checkpoint.saves`` how many autosaves it wrote.
     checkpoint: object = None
+    # Optional point-source research products, populated by hybrid searches.
+    verification: object = None
+    archive: tuple = ()
+    metrics: object = None
+    responses: tuple = ()
+    auto_plan: object = None
 
 
 # accepted spellings of the OPTIMIZER .dat key / the ``algorithm`` argument
 _ALGO_ALIASES = {
+    "AUTO": "AUTO", "AUTOFIT": "AUTO",
     "DE": "DE", "DIFFERENTIAL-EVOLUTION": "DE",
     "BIPOP-CMA-ES": "BIPOP-CMA-ES", "BIPOPCMAES": "BIPOP-CMA-ES",
     "CMA-ES": "BIPOP-CMA-ES", "CMAES": "BIPOP-CMA-ES",
     "JSO": "JSO",
+    "HYBRID": "HYBRID",
+    "SUBSTRUCTURE": "SUBSTRUCTURE",
 }
 
 
 def normalize_algorithm(name) -> str:
     """Canonical optimizer name for the OPTIMIZER key (case-insensitive)."""
-    key = str(name).strip().upper().replace("_", "-")
+    key = str(name).strip().upper().replace("_", "-").replace(" ", "-")
     key = _ALGO_ALIASES.get(key.replace("-", ""), _ALGO_ALIASES.get(key))
     if key is None:
+        from ..plugins import plugin
+        if plugin("optimizer", name) or plugin("strategy", name):
+            return name.upper().replace("_", "-")
         raise ValueError(
-            f"unknown OPTIMIZER '{name}'; expected one of DE, BIPOP-CMA-ES, jSO")
+            f"unknown OPTIMIZER '{name}'; expected auto, DE, BIPOP-CMA-ES, jSO, hybrid or substructure")
     return key
 
 
@@ -70,7 +83,8 @@ def prepare_checkpoint(checkpoint, cfg: GladeConfig, problem: OptProblem,
     """
     if checkpoint is None:
         return None
-    ck = Checkpointer(path=checkpoint) if isinstance(checkpoint, str) else checkpoint
+    ck = (Checkpointer(path=os.fspath(checkpoint))
+          if isinstance(checkpoint, (str, os.PathLike)) else checkpoint)
     ck.algorithm = algorithm
     ck.fingerprint = config_fingerprint(problem, backend, loss_cfg, algorithm)
     if ck.every is None and cfg.algorithm.get(AUTOSAVE_KEY) is not None:
@@ -92,13 +106,14 @@ def prepare_checkpoint(checkpoint, cfg: GladeConfig, problem: OptProblem,
 
 
 def optimize(cfg: GladeConfig,
-             backend: Union[str, Backend] = "cpu",
+             backend: Union[str, Backend] = "auto",
              on_iteration: IterCallback = None,
              de_overrides: Optional[dict] = None,
              record_population: bool = True,
              base_dir: Optional[str] = None,
              algorithm: Optional[str] = None,
-             checkpoint=None) -> OptResult:
+             checkpoint=None, *, options=None, seeds=(), constraints=(),
+             verify_options=None) -> OptResult:
     """Optimize ``cfg`` on ``backend`` with the selected point-source algorithm.
 
     ``checkpoint`` (V0.8.2) is a path or a :class:`~core.optimize.checkpoint.
@@ -109,13 +124,17 @@ def optimize(cfg: GladeConfig,
     ``ValueError``). ``Checkpointer.on_save`` receives a provisional
     :class:`OptResult` at every autosave.
 
-    ``algorithm`` (or the ``OPTIMIZER`` .dat key; default ``'DE'``) selects
+    By default Auto FIT picks a device, method and search sizes. An explicit
+    ``algorithm`` or ``OPTIMIZER`` .dat value selects the manual path. Use
+    ``algorithm="auto"`` to override a manual .dat selection. Manual options include
     Differential Evolution, ``'BIPOP-CMA-ES'`` or ``'jSO'``. All three drive
     the same objective machinery: multi-process glafic on the CPU backends,
     the batched Rhongomyniad objective on ``'gpu'`` (per-candidate fallback
-    when the config is not batchable).
+    when the config is not batchable). The opt-in hybrid and substructure
+    strategies accept options, seeds, constraints and verify_options. They
+    return an audited archive and use local derivatives on supported scenes.
 
-    ``backend`` is normally ``'cpu' | 'glafic' | 'gpu'`` (rebuilt per worker for
+    ``backend`` is normally ``'auto' | 'cpu' | 'glafic' | 'gpu'`` (rebuilt per worker for
     process parallelism); an explicit :class:`Backend` object may be passed for
     testing, in which case the run is single-process.
 
@@ -124,6 +143,20 @@ def optimize(cfg: GladeConfig,
     (DE only); ``base_dir`` resolves relative FITS / constraint / prior paths.
     """
     from ..format.validate import is_extend_mode
+    custom = not isinstance(backend, str) or backend.lower() not in ("auto", "cpu", "glafic", "gpu")
+    default = "DE" if custom or de_overrides is not None else "AUTO"
+    algo = normalize_algorithm(algorithm if algorithm is not None
+                               else cfg.algorithm.get("OPTIMIZER", default))
+    if algo == "AUTO":
+        from .auto import run_auto
+        if de_overrides is not None:
+            raise ValueError("use algorithm='de' with de_overrides")
+        return run_auto(cfg, backend=backend, on_iteration=on_iteration,
+                        record_population=record_population, base_dir=base_dir,
+                        checkpoint=checkpoint, options=options, seeds=seeds,
+                        constraints=constraints, verify_options=verify_options)
+    if isinstance(backend, str) and backend.lower() == "auto":
+        backend = "cpu"  # historical default for explicitly chosen manual algorithms
     if "fine_tuning" in cfg.algorithm:
         # optimize() is single-stage by contract; an ACTIVE fine_tuning key
         # would otherwise be silently ignored on the library path (the staged
@@ -135,9 +168,6 @@ def optimize(cfg: GladeConfig,
                 "the active fine_tuning key is not executed by optimize(); "
                 "call glade.run_fine_tuning(cfg, backend=...) for the staged "
                 "macro -> substructure -> polish pipeline", stacklevel=2)
-    algo = normalize_algorithm(
-        algorithm if algorithm is not None
-        else cfg.algorithm.get("OPTIMIZER", "DE"))
     if is_extend_mode(cfg):
         if algo != "DE":
             raise ValueError(
@@ -149,6 +179,20 @@ def optimize(cfg: GladeConfig,
     if problem.ndim == 0:
         raise ValueError(
             "configuration has no optimizable {lo, hi} parameters to search")
+
+    if algo not in _ALGO_ALIASES.values():
+        from ..plugins import run_plugin
+        if checkpoint is not None or on_iteration is not None:
+            raise ValueError("third-party searches manage their own progress and checkpoints")
+        return run_plugin(problem, backend, algo, options, seeds, constraints, verify_options)
+    if algo in {"HYBRID", "SUBSTRUCTURE"}:
+        from .hybrid import run_hybrid
+        return run_hybrid(problem, backend=backend, algorithm=algo, options=options,
+                          seeds=seeds, constraints=constraints, verify_options=verify_options,
+                          on_iteration=on_iteration, checkpoint=checkpoint,
+                          record_population=record_population)
+    if options is not None or len(seeds) or constraints or verify_options is not None:
+        raise ValueError("options, seeds, constraints and verify_options require a research optimizer")
 
     obs = build_obs(cfg)
     loss_cfg = LossConfig.from_cfg(cfg)

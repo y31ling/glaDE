@@ -30,7 +30,9 @@ from core.format import schema  # noqa: E402
 from core.format import units as _units  # noqa: E402
 from core.optimize import costfn as _costfn  # noqa: E402
 
-_INPUT_DIR = os.path.join(_ROOT, "InputFiles")
+_INPUT_DIR = os.path.join(os.environ.get(
+    "GLADE_WORKSPACE", _ROOT if os.path.exists(os.path.join(_ROOT, "bootstrap_linux.sh"))
+    else os.getcwd()), "InputFiles")
 
 # V0.8: the cost function is an explicit ###### Loss block (Settings > Cost
 # Function). The algorithm snippets end with the registry's active preset for
@@ -593,6 +595,13 @@ def template_tree(units=None) -> list:
         {"name": "Sub-structure", "children": comp_nodes("substructure")},
         {"name": "Extend Source", "children": extend_nodes},
         {"name": "Algorithm parameters", "children": [
+            {"name": "Auto FIT", "snippet": (
+                "# Select the device, algorithm and population from the model.\n"
+                "# Mark a macro component with Nl and a subhalo with Ns.\n"
+                "OPTIMIZER = 'auto'\n"
+                "# CMAES_SEED = 42\n"
+                "# CMAES_MAXEVALS = 8000  # optional global evaluation cap\n"
+                "# CMAES_STOP_AT_LOSS = 10  # optional fit target\n")},
             {"name": "CPU-glafic", "children": [
                 {"name": "DE", "snippet": _with_loss(DE_CPU, pt)},
                 {"name": "DE-extend", "snippet": _with_loss(DE_EXTEND, ext)},
